@@ -1,0 +1,62 @@
+# LEON Hybrid Model Router Configuration (Stage 3)
+#
+# Hardware profile:
+# - CPU: Intel Core i7-12700H
+# - GPU: NVIDIA RTX 4050 Laptop (6 GB VRAM)
+# - RAM: 16 GB
+#
+# Policy:
+# - Only ONE large local model (e.g. qwen3:8b Q4_K_M ~5.2 GB) fits in 6 GB VRAM.
+# - Local inference concurrency is capped at 1 to avoid GPU memory thrashing.
+# - Cloud providers are disabled by default and never contain hardcoded secrets;
+#   API keys are read solely from environment variables named in api_key_env.
+
+default_provider: ollama
+default_model: qwen3:8b
+
+hardware:
+  gpu_vram_gb: 6.0
+  system_ram_gb: 16.0
+  max_concurrent_local_models: 1
+  max_concurrent_local_requests: 1
+
+# Ordered fallback routes tried only on recoverable provider errors.
+# Empty by default so LEON never silently routes to paid cloud APIs.
+fallback_chain: []
+
+providers:
+  ollama:
+    kind: ollama
+    enabled: true
+    is_local: true
+    base_url: http://127.0.0.1:11434
+    default_model: qwen3:8b
+    models:
+      - qwen3:8b
+    timeout: 180
+    max_concurrent_requests: 1
+    keep_alive: 5m
+
+  openai:
+    kind: openai_compatible
+    enabled: false
+    is_local: false
+    base_url: https://api.openai.com/v1
+    default_model: gpt-4o-mini
+    models:
+      - gpt-4o-mini
+    timeout: 60
+    api_key_env: OPENAI_API_KEY
+    max_concurrent_requests: 4
+
+  openrouter:
+    kind: openai_compatible
+    enabled: false
+    is_local: false
+    base_url: https://openrouter.ai/api/v1
+    default_model: qwen/qwen3-8b
+    models:
+      - qwen/qwen3-8b
+    timeout: 60
+    api_key_env: OPENROUTER_API_KEY
+    max_concurrent_requests: 4

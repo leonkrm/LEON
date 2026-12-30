@@ -35,3 +35,29 @@ logs/
 
 # Secrets
 secrets/
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+
+# Backup & temp files
+*.bak
+*.orig
+*~
+*.tmp
+
+# Coverage reports
+.coverage
+coverage.xml
+htmlcov/
+
+# Persistent local databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+

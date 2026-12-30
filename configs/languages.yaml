@@ -1,0 +1,100 @@
+# LEON Multilingual Language Registry (Stage 4)
+#
+# Primary active languages: ru, kk, en, ko, zh.
+# Additional languages (such as Uzbek 'uz') can be enabled or added here
+# without changing orchestrator or router logic.
+
+default_mode: auto
+
+languages:
+  ru:
+    name: Russian
+    native_name: Русский
+    enabled: true
+    status: active
+    script_hint: cyrillic
+    aliases:
+      - ru
+      - rus
+      - russian
+      - русский
+      - ru-ru
+
+  kk:
+    name: Kazakh
+    native_name: Қазақша
+    enabled: true
+    status: active
+    script_hint: cyrillic_kazakh
+    aliases:
+      - kk
+      - kaz
+      - kz
+      - kazakh
+      - қазақша
+      - қазақ
+      - казахский
+      - kk-kz
+
+  en:
+    name: English
+    native_name: English
+    enabled: true
+    status: active
+    script_hint: latin
+    aliases:
+      - en
+      - eng
+      - english
+      - английский
+      - en-us
+      - en-gb
+
+  ko:
+    name: Korean
+    native_name: 한국어
+    enabled: true
+    status: active
+    script_hint: hangul
+    aliases:
+      - ko
+      - kor
+      - kr
+      - korean
+      - 한국어
+      - корейский
+      - ko-kr
+
+  zh:
+    name: Chinese
+    native_name: 中文
+    enabled: true
+    status: active
+    script_hint: hanzi
+    aliases:
+      - zh
+      - zho
+      - chi
+      - cn
+      - chinese
+      - 中文
+      - китайский
+      - zh-cn
+      - zh-hans
+      - zh-hant
+      - zh-tw
+
+  uz:
+    name: Uzbek
+    native_name: Oʻzbekcha
+    enabled: false
+    status: planned
+    script_hint: latin_cyrillic
+    aliases:
+      - uz
+      - uzb
+      - uzbek
+      - o'zbek
+      - ўзбек
+      - узбекский
+      - uz-uz
