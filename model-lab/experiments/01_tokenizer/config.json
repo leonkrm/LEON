@@ -1,0 +1,31 @@
+{
+  "experiment": "01_tokenizer_char_vs_byte_bpe",
+  "config_sha256": "e715f6f2c1b1c2e85becfdf2f9c68304af26faa9e901f1282ae96fc8fb6b5fe2",
+  "config": {
+    "seed": 42,
+    "train_documents": 96,
+    "train_total_utf8_bytes": 12052,
+    "eval_languages": [
+      "code",
+      "en",
+      "kk",
+      "ko",
+      "ru",
+      "zh"
+    ],
+    "models": [
+      "CharTokenizer",
+      "ByteBPE-260",
+      "ByteBPE-320",
+      "ByteBPE-420",
+      "ByteBPE-560"
+    ],
+    "bpe_vocab_sizes": [
+      260,
+      320,
+      420,
+      560
+    ],
+    "min_pair_frequency": 2
+  }
+}

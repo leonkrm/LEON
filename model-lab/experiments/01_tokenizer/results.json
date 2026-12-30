@@ -1,0 +1,589 @@
+{
+  "experiment": "01_tokenizer_char_vs_byte_bpe",
+  "recorded_at_utc": "2026-12-30T11:22:57.250637+00:00",
+  "config_sha256": "e715f6f2c1b1c2e85becfdf2f9c68304af26faa9e901f1282ae96fc8fb6b5fe2",
+  "results": {
+    "runs": [
+      {
+        "name": "CharTokenizer",
+        "family": "char",
+        "target_vocab_size": null,
+        "learned_vocab_size": 257,
+        "merges_learned": 0,
+        "train_resources": {
+          "elapsed_ms": 78.449,
+          "rss_before_mb": 20.24,
+          "rss_after_mb": 20.68,
+          "rss_delta_mb": 0.44,
+          "python_heap_peak_mb": 0.0787,
+          "available_ram_after_mb": 5998,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "eval_resources": {
+          "elapsed_ms": 1.673,
+          "rss_before_mb": 20.68,
+          "rss_after_mb": 20.68,
+          "rss_delta_mb": 0.0,
+          "python_heap_peak_mb": 0.004,
+          "available_ram_after_mb": 6001,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "metrics": {
+          "vocab_size": 257,
+          "overall": {
+            "total_chars": 628,
+            "total_utf8_bytes": 1028,
+            "total_tokens": 628,
+            "bytes_per_token": 1.637,
+            "chars_per_token": 1.0,
+            "tokens_per_word": 7.218,
+            "oov_rate": 0.0669,
+            "roundtrip_exact_rate": 0.3636
+          },
+          "by_language": {
+            "ru": {
+              "language": "ru",
+              "total_chars": 135,
+              "total_utf8_bytes": 248,
+              "total_words": 20,
+              "total_tokens": 135,
+              "bytes_per_token": 1.837,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 6.75,
+              "oov_rate": 0.0222,
+              "roundtrip_exact_rate": 0.5
+            },
+            "kk": {
+              "language": "kk",
+              "total_chars": 145,
+              "total_utf8_bytes": 252,
+              "total_words": 24,
+              "total_tokens": 145,
+              "bytes_per_token": 1.738,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 6.042,
+              "oov_rate": 0.0276,
+              "roundtrip_exact_rate": 0.5
+            },
+            "en": {
+              "language": "en",
+              "total_chars": 154,
+              "total_utf8_bytes": 154,
+              "total_words": 17,
+              "total_tokens": 154,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 9.059,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "ko": {
+              "language": "ko",
+              "total_chars": 58,
+              "total_utf8_bytes": 148,
+              "total_words": 13,
+              "total_tokens": 58,
+              "bytes_per_token": 2.552,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 4.462,
+              "oov_rate": 0.3103,
+              "roundtrip_exact_rate": 0.0
+            },
+            "zh": {
+              "language": "zh",
+              "total_chars": 45,
+              "total_utf8_bytes": 135,
+              "total_words": 2,
+              "total_tokens": 45,
+              "bytes_per_token": 3.0,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 22.5,
+              "oov_rate": 0.3556,
+              "roundtrip_exact_rate": 0.0
+            },
+            "code": {
+              "language": "code",
+              "total_chars": 91,
+              "total_utf8_bytes": 91,
+              "total_words": 11,
+              "total_tokens": 91,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 8.273,
+              "oov_rate": 0.011,
+              "roundtrip_exact_rate": 0.0
+            }
+          }
+        }
+      },
+      {
+        "name": "ByteBPE-260",
+        "family": "byte_bpe",
+        "target_vocab_size": 260,
+        "learned_vocab_size": 260,
+        "merges_learned": 0,
+        "train_resources": {
+          "elapsed_ms": 116.057,
+          "rss_before_mb": 20.68,
+          "rss_after_mb": 20.7,
+          "rss_delta_mb": 0.02,
+          "python_heap_peak_mb": 0.0948,
+          "available_ram_after_mb": 5984,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "eval_resources": {
+          "elapsed_ms": 2.078,
+          "rss_before_mb": 20.7,
+          "rss_after_mb": 20.7,
+          "rss_delta_mb": 0.0,
+          "python_heap_peak_mb": 0.0075,
+          "available_ram_after_mb": 5971,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "metrics": {
+          "vocab_size": 260,
+          "overall": {
+            "total_chars": 628,
+            "total_utf8_bytes": 1028,
+            "total_tokens": 1028,
+            "bytes_per_token": 1.0,
+            "chars_per_token": 0.611,
+            "tokens_per_word": 11.816,
+            "oov_rate": 0.0,
+            "roundtrip_exact_rate": 1.0
+          },
+          "by_language": {
+            "ru": {
+              "language": "ru",
+              "total_chars": 135,
+              "total_utf8_bytes": 248,
+              "total_words": 20,
+              "total_tokens": 248,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 0.544,
+              "tokens_per_word": 12.4,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "kk": {
+              "language": "kk",
+              "total_chars": 145,
+              "total_utf8_bytes": 252,
+              "total_words": 24,
+              "total_tokens": 252,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 0.575,
+              "tokens_per_word": 10.5,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "en": {
+              "language": "en",
+              "total_chars": 154,
+              "total_utf8_bytes": 154,
+              "total_words": 17,
+              "total_tokens": 154,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 9.059,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "ko": {
+              "language": "ko",
+              "total_chars": 58,
+              "total_utf8_bytes": 148,
+              "total_words": 13,
+              "total_tokens": 148,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 0.392,
+              "tokens_per_word": 11.385,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "zh": {
+              "language": "zh",
+              "total_chars": 45,
+              "total_utf8_bytes": 135,
+              "total_words": 2,
+              "total_tokens": 135,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 0.333,
+              "tokens_per_word": 67.5,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "code": {
+              "language": "code",
+              "total_chars": 91,
+              "total_utf8_bytes": 91,
+              "total_words": 11,
+              "total_tokens": 91,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 1.0,
+              "tokens_per_word": 8.273,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            }
+          }
+        }
+      },
+      {
+        "name": "ByteBPE-320",
+        "family": "byte_bpe",
+        "target_vocab_size": 320,
+        "learned_vocab_size": 320,
+        "merges_learned": 60,
+        "train_resources": {
+          "elapsed_ms": 684.54,
+          "rss_before_mb": 20.7,
+          "rss_after_mb": 20.87,
+          "rss_delta_mb": 0.17,
+          "python_heap_peak_mb": 0.1913,
+          "available_ram_after_mb": 5804,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "eval_resources": {
+          "elapsed_ms": 6.239,
+          "rss_before_mb": 20.88,
+          "rss_after_mb": 20.88,
+          "rss_delta_mb": 0.0,
+          "python_heap_peak_mb": 0.0049,
+          "available_ram_after_mb": 5889,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "metrics": {
+          "vocab_size": 320,
+          "overall": {
+            "total_chars": 628,
+            "total_utf8_bytes": 1028,
+            "total_tokens": 758,
+            "bytes_per_token": 1.356,
+            "chars_per_token": 0.828,
+            "tokens_per_word": 8.713,
+            "oov_rate": 0.0,
+            "roundtrip_exact_rate": 1.0
+          },
+          "by_language": {
+            "ru": {
+              "language": "ru",
+              "total_chars": 135,
+              "total_utf8_bytes": 248,
+              "total_words": 20,
+              "total_tokens": 133,
+              "bytes_per_token": 1.865,
+              "chars_per_token": 1.015,
+              "tokens_per_word": 6.65,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "kk": {
+              "language": "kk",
+              "total_chars": 145,
+              "total_utf8_bytes": 252,
+              "total_words": 24,
+              "total_tokens": 151,
+              "bytes_per_token": 1.669,
+              "chars_per_token": 0.96,
+              "tokens_per_word": 6.292,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "en": {
+              "language": "en",
+              "total_chars": 154,
+              "total_utf8_bytes": 154,
+              "total_words": 17,
+              "total_tokens": 131,
+              "bytes_per_token": 1.176,
+              "chars_per_token": 1.176,
+              "tokens_per_word": 7.706,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "ko": {
+              "language": "ko",
+              "total_chars": 58,
+              "total_utf8_bytes": 148,
+              "total_words": 13,
+              "total_tokens": 134,
+              "bytes_per_token": 1.104,
+              "chars_per_token": 0.433,
+              "tokens_per_word": 10.308,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "zh": {
+              "language": "zh",
+              "total_chars": 45,
+              "total_utf8_bytes": 135,
+              "total_words": 2,
+              "total_tokens": 135,
+              "bytes_per_token": 1.0,
+              "chars_per_token": 0.333,
+              "tokens_per_word": 67.5,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "code": {
+              "language": "code",
+              "total_chars": 91,
+              "total_utf8_bytes": 91,
+              "total_words": 11,
+              "total_tokens": 74,
+              "bytes_per_token": 1.23,
+              "chars_per_token": 1.23,
+              "tokens_per_word": 6.727,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            }
+          }
+        }
+      },
+      {
+        "name": "ByteBPE-420",
+        "family": "byte_bpe",
+        "target_vocab_size": 420,
+        "learned_vocab_size": 420,
+        "merges_learned": 160,
+        "train_resources": {
+          "elapsed_ms": 1087.201,
+          "rss_before_mb": 20.89,
+          "rss_after_mb": 20.91,
+          "rss_delta_mb": 0.02,
+          "python_heap_peak_mb": 0.1211,
+          "available_ram_after_mb": 5610,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "eval_resources": {
+          "elapsed_ms": 8.4,
+          "rss_before_mb": 20.92,
+          "rss_after_mb": 20.92,
+          "rss_delta_mb": 0.0,
+          "python_heap_peak_mb": 0.0049,
+          "available_ram_after_mb": 6047,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "metrics": {
+          "vocab_size": 420,
+          "overall": {
+            "total_chars": 628,
+            "total_utf8_bytes": 1028,
+            "total_tokens": 638,
+            "bytes_per_token": 1.611,
+            "chars_per_token": 0.984,
+            "tokens_per_word": 7.333,
+            "oov_rate": 0.0,
+            "roundtrip_exact_rate": 1.0
+          },
+          "by_language": {
+            "ru": {
+              "language": "ru",
+              "total_chars": 135,
+              "total_utf8_bytes": 248,
+              "total_words": 20,
+              "total_tokens": 104,
+              "bytes_per_token": 2.385,
+              "chars_per_token": 1.298,
+              "tokens_per_word": 5.2,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "kk": {
+              "language": "kk",
+              "total_chars": 145,
+              "total_utf8_bytes": 252,
+              "total_words": 24,
+              "total_tokens": 113,
+              "bytes_per_token": 2.23,
+              "chars_per_token": 1.283,
+              "tokens_per_word": 4.708,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "en": {
+              "language": "en",
+              "total_chars": 154,
+              "total_utf8_bytes": 154,
+              "total_words": 17,
+              "total_tokens": 108,
+              "bytes_per_token": 1.426,
+              "chars_per_token": 1.426,
+              "tokens_per_word": 6.353,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "ko": {
+              "language": "ko",
+              "total_chars": 58,
+              "total_utf8_bytes": 148,
+              "total_words": 13,
+              "total_tokens": 122,
+              "bytes_per_token": 1.213,
+              "chars_per_token": 0.475,
+              "tokens_per_word": 9.385,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "zh": {
+              "language": "zh",
+              "total_chars": 45,
+              "total_utf8_bytes": 135,
+              "total_words": 2,
+              "total_tokens": 129,
+              "bytes_per_token": 1.047,
+              "chars_per_token": 0.349,
+              "tokens_per_word": 64.5,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "code": {
+              "language": "code",
+              "total_chars": 91,
+              "total_utf8_bytes": 91,
+              "total_words": 11,
+              "total_tokens": 62,
+              "bytes_per_token": 1.468,
+              "chars_per_token": 1.468,
+              "tokens_per_word": 5.636,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            }
+          }
+        }
+      },
+      {
+        "name": "ByteBPE-560",
+        "family": "byte_bpe",
+        "target_vocab_size": 560,
+        "learned_vocab_size": 560,
+        "merges_learned": 300,
+        "train_resources": {
+          "elapsed_ms": 1953.057,
+          "rss_before_mb": 20.92,
+          "rss_after_mb": 20.95,
+          "rss_delta_mb": 0.03,
+          "python_heap_peak_mb": 0.1354,
+          "available_ram_after_mb": 6030,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "eval_resources": {
+          "elapsed_ms": 5.905,
+          "rss_before_mb": 20.95,
+          "rss_after_mb": 20.96,
+          "rss_delta_mb": 0.01,
+          "python_heap_peak_mb": 0.0048,
+          "available_ram_after_mb": 6028,
+          "vram_used_before_mb": 9,
+          "vram_used_after_mb": 9,
+          "vram_free_after_mb": 5814
+        },
+        "metrics": {
+          "vocab_size": 560,
+          "overall": {
+            "total_chars": 628,
+            "total_utf8_bytes": 1028,
+            "total_tokens": 560,
+            "bytes_per_token": 1.836,
+            "chars_per_token": 1.121,
+            "tokens_per_word": 6.437,
+            "oov_rate": 0.0,
+            "roundtrip_exact_rate": 1.0
+          },
+          "by_language": {
+            "ru": {
+              "language": "ru",
+              "total_chars": 135,
+              "total_utf8_bytes": 248,
+              "total_words": 20,
+              "total_tokens": 95,
+              "bytes_per_token": 2.611,
+              "chars_per_token": 1.421,
+              "tokens_per_word": 4.75,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "kk": {
+              "language": "kk",
+              "total_chars": 145,
+              "total_utf8_bytes": 252,
+              "total_words": 24,
+              "total_tokens": 104,
+              "bytes_per_token": 2.423,
+              "chars_per_token": 1.394,
+              "tokens_per_word": 4.333,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "en": {
+              "language": "en",
+              "total_chars": 154,
+              "total_utf8_bytes": 154,
+              "total_words": 17,
+              "total_tokens": 95,
+              "bytes_per_token": 1.621,
+              "chars_per_token": 1.621,
+              "tokens_per_word": 5.588,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "ko": {
+              "language": "ko",
+              "total_chars": 58,
+              "total_utf8_bytes": 148,
+              "total_words": 13,
+              "total_tokens": 101,
+              "bytes_per_token": 1.465,
+              "chars_per_token": 0.574,
+              "tokens_per_word": 7.769,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "zh": {
+              "language": "zh",
+              "total_chars": 45,
+              "total_utf8_bytes": 135,
+              "total_words": 2,
+              "total_tokens": 112,
+              "bytes_per_token": 1.205,
+              "chars_per_token": 0.402,
+              "tokens_per_word": 56.0,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            },
+            "code": {
+              "language": "code",
+              "total_chars": 91,
+              "total_utf8_bytes": 91,
+              "total_words": 11,
+              "total_tokens": 53,
+              "bytes_per_token": 1.717,
+              "chars_per_token": 1.717,
+              "tokens_per_word": 4.818,
+              "oov_rate": 0.0,
+              "roundtrip_exact_rate": 1.0
+            }
+          }
+        }
+      }
+    ]
+  }
+}
