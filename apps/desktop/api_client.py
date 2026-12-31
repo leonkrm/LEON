@@ -21,6 +21,10 @@ class LeonConnectionError(LeonAPIError):
     """Raised when LEON Core API cannot be reached."""
 
 
+class LeonRequestCancelledError(LeonAPIError):
+    """Raised when an in-flight Desktop API request is cancelled by the user."""
+
+
 class LeonAPIClient:
     """Thin HTTP client connecting LEON Desktop to LEON Core API.
 
@@ -97,8 +101,23 @@ class LeonAPIClient:
         json: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         timeout: float | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
-        client = self._get_client()
+        if cancel_token is not None and getattr(cancel_token, "is_cancelled", False):
+            raise LeonRequestCancelledError("Request cancelled")
+
+        ephemeral_client: httpx.Client | None = None
+        if self._owns_client and cancel_token is not None:
+            # Isolated per-request client so cancelling aborts only this socket safely.
+            ephemeral_client = httpx.Client(
+                base_url=self.base_url,
+                timeout=timeout if timeout is not None else self.timeout,
+            )
+            cancel_token.register_abort(ephemeral_client.close)
+            client = ephemeral_client
+        else:
+            client = self._get_client()
+
         try:
             kwargs: dict[str, Any] = {}
             if json is not None:
@@ -107,19 +126,33 @@ class LeonAPIClient:
                 kwargs["params"] = params
             if self._api_token:
                 kwargs["headers"] = {"Authorization": f"Bearer {self._api_token}"}
-            if timeout is not None and self._owns_client:
+            if timeout is not None and self._owns_client and ephemeral_client is None:
                 kwargs["timeout"] = timeout
             response = client.request(method, path, **kwargs)
         except httpx.TimeoutException as error:
+            if cancel_token is not None and getattr(cancel_token, "is_cancelled", False):
+                raise LeonRequestCancelledError("Request cancelled") from error
             raise LeonConnectionError(
                 f"LEON Core request timed out ({method} {path})"
             ) from error
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, RuntimeError, OSError) as error:
+            if cancel_token is not None and getattr(cancel_token, "is_cancelled", False):
+                raise LeonRequestCancelledError("Request cancelled") from error
             raise LeonConnectionError(
                 self._scrub_secret(
                     f"Could not connect to LEON Core at {self.base_url}: {error}"
                 )
             ) from error
+        finally:
+            if ephemeral_client is not None:
+                try:
+                    if not ephemeral_client.is_closed:
+                        ephemeral_client.close()
+                except Exception:
+                    pass
+
+        if cancel_token is not None and getattr(cancel_token, "is_cancelled", False):
+            raise LeonRequestCancelledError("Request cancelled")
 
         if response.status_code >= 400:
             detail = f"HTTP {response.status_code}"
@@ -144,42 +177,72 @@ class LeonAPIClient:
         return data
 
     # --- Core & Health ---
-    def get_root(self) -> dict[str, Any]:
-        return self._request("GET", "/", timeout=5.0)
+    def get_root(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/", timeout=5.0, cancel_token=cancel_token)
 
-    def get_health(self) -> dict[str, Any]:
-        return self._request("GET", "/health", timeout=5.0)
+    def get_health(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/health", timeout=5.0, cancel_token=cancel_token)
 
-    def get_models(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/models", timeout=10.0)
+    def get_models(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/models", timeout=10.0, cancel_token=cancel_token)
 
     def set_active_model(
         self,
         model: str,
         *,
         provider: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": model}
         if provider:
             payload["provider"] = provider
-        return self._request("PUT", "/api/v1/models/active", json=payload)
+        return self._request(
+            "PUT",
+            "/api/v1/models/active",
+            json=payload,
+            cancel_token=cancel_token,
+        )
 
     # --- Sessions & Chat ---
-    def list_sessions(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/sessions")
+    def list_sessions(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/sessions", cancel_token=cancel_token)
 
-    def create_session(self, *, language: str = "auto") -> dict[str, Any]:
+    def create_session(
+        self,
+        *,
+        language: str = "auto",
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/v1/sessions",
             json={"language": language},
+            cancel_token=cancel_token,
         )
 
-    def get_session_messages(self, session_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/api/v1/sessions/{session_id}/messages")
+    def get_session_messages(
+        self,
+        session_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/v1/sessions/{session_id}/messages",
+            cancel_token=cancel_token,
+        )
 
-    def delete_session(self, session_id: str) -> dict[str, Any]:
-        return self._request("DELETE", f"/api/v1/sessions/{session_id}")
+    def delete_session(
+        self,
+        session_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "DELETE",
+            f"/api/v1/sessions/{session_id}",
+            cancel_token=cancel_token,
+        )
 
     def chat(
         self,
@@ -189,6 +252,7 @@ class LeonAPIClient:
         language: str = "auto",
         model: str | None = None,
         provider: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"message": message, "language": language}
         if session_id:
@@ -197,42 +261,69 @@ class LeonAPIClient:
             payload["model"] = model
         if provider:
             payload["provider"] = provider
-        return self._request("POST", "/api/v1/chat", json=payload)
+        return self._request(
+            "POST",
+            "/api/v1/chat",
+            json=payload,
+            cancel_token=cancel_token,
+        )
 
     # --- Language ---
-    def get_languages(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/languages")
+    def get_languages(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/languages", cancel_token=cancel_token)
 
-    def get_user_language(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/preferences/language")
+    def get_user_language(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v1/preferences/language",
+            cancel_token=cancel_token,
+        )
 
-    def set_user_language(self, language: str) -> dict[str, Any]:
+    def set_user_language(
+        self,
+        language: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
         return self._request(
             "PUT",
             "/api/v1/preferences/language",
             json={"language": language},
+            cancel_token=cancel_token,
         )
 
-    def get_session_language(self, session_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/api/v1/sessions/{session_id}/language")
+    def get_session_language(
+        self,
+        session_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/v1/sessions/{session_id}/language",
+            cancel_token=cancel_token,
+        )
 
     def set_session_language(
         self,
         session_id: str,
         language: str,
+        *,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "PUT",
             f"/api/v1/sessions/{session_id}/language",
             json={"language": language},
+            cancel_token=cancel_token,
         )
 
     # --- Memory ---
-    def get_memory_stats(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/memory/stats")
+    def get_memory_stats(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/memory/stats", cancel_token=cancel_token)
 
-    def get_memory_consent(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/memory/consent")
+    def get_memory_consent(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/memory/consent", cancel_token=cancel_token)
 
     def update_memory_consent(
         self,
@@ -240,6 +331,7 @@ class LeonAPIClient:
         allow_long_term_memory: bool | None = None,
         allow_auto_extraction: bool | None = None,
         require_explicit_confirmation: bool | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if allow_long_term_memory is not None:
@@ -248,20 +340,31 @@ class LeonAPIClient:
             payload["allow_auto_extraction"] = allow_auto_extraction
         if require_explicit_confirmation is not None:
             payload["require_explicit_confirmation"] = require_explicit_confirmation
-        return self._request("PUT", "/api/v1/memory/consent", json=payload)
+        return self._request(
+            "PUT",
+            "/api/v1/memory/consent",
+            json=payload,
+            cancel_token=cancel_token,
+        )
 
     def list_memories(
         self,
         *,
         query: str | None = None,
         category: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if query:
             params["q"] = query
         if category and category != "all":
             params["category"] = category
-        return self._request("GET", "/api/v1/memory/entries", params=params)
+        return self._request(
+            "GET",
+            "/api/v1/memory/entries",
+            params=params,
+            cancel_token=cancel_token,
+        )
 
     def create_memory(
         self,
@@ -270,6 +373,7 @@ class LeonAPIClient:
         category: str = "note",
         importance: int = 3,
         tags: list[str] | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -280,34 +384,65 @@ class LeonAPIClient:
                 "importance": importance,
                 "tags": tags or [],
             },
+            cancel_token=cancel_token,
         )
 
-    def delete_memory(self, memory_id: str) -> dict[str, Any]:
-        return self._request("DELETE", f"/api/v1/memory/entries/{memory_id}")
+    def delete_memory(
+        self,
+        memory_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "DELETE",
+            f"/api/v1/memory/entries/{memory_id}",
+            cancel_token=cancel_token,
+        )
 
     # --- Knowledge & RAG ---
-    def list_documents(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/knowledge/documents")
+    def list_documents(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v1/knowledge/documents",
+            cancel_token=cancel_token,
+        )
 
     def ingest_document(
         self,
         file_path: str,
         *,
         reindex: bool = False,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/v1/knowledge/documents",
             json={"file_path": file_path, "reindex": reindex},
+            cancel_token=cancel_token,
         )
 
-    def delete_document(self, doc_id: str) -> dict[str, Any]:
-        return self._request("DELETE", f"/api/v1/knowledge/documents/{doc_id}")
+    def delete_document(
+        self,
+        doc_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "DELETE",
+            f"/api/v1/knowledge/documents/{doc_id}",
+            cancel_token=cancel_token,
+        )
 
-    def reindex_document(self, doc_id: str) -> dict[str, Any]:
+    def reindex_document(
+        self,
+        doc_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/knowledge/documents/{doc_id}/reindex",
+            cancel_token=cancel_token,
         )
 
     def search_knowledge(
@@ -315,11 +450,13 @@ class LeonAPIClient:
         query: str,
         *,
         top_k: int = 5,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/v1/knowledge/search",
             json={"query": query, "top_k": top_k},
+            cancel_token=cancel_token,
         )
 
     def ask_knowledge(
@@ -328,19 +465,21 @@ class LeonAPIClient:
         *,
         top_k: int = 5,
         language: str = "auto",
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/v1/knowledge/ask",
             json={"query": query, "top_k": top_k, "language": language},
+            cancel_token=cancel_token,
         )
 
     # --- Agents & Approvals ---
-    def list_agents(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/agents")
+    def list_agents(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/agents", cancel_token=cancel_token)
 
-    def list_tasks(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/agents/tasks")
+    def list_tasks(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/agents/tasks", cancel_token=cancel_token)
 
     def run_agent_task(
         self,
@@ -348,33 +487,63 @@ class LeonAPIClient:
         *,
         agent_name: str | None = None,
         steps: list[dict[str, Any]] | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"goal": goal}
         if agent_name:
             payload["agent_name"] = agent_name
         if steps is not None:
             payload["steps"] = steps
-        return self._request("POST", "/api/v1/agents/tasks", json=payload)
+        return self._request(
+            "POST",
+            "/api/v1/agents/tasks",
+            json=payload,
+            cancel_token=cancel_token,
+        )
 
-    def get_task(self, task_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/api/v1/agents/tasks/{task_id}")
+    def get_task(
+        self,
+        task_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/v1/agents/tasks/{task_id}",
+            cancel_token=cancel_token,
+        )
 
-    def cancel_task(self, task_id: str) -> dict[str, Any]:
-        return self._request("POST", f"/api/v1/agents/tasks/{task_id}/cancel")
+    def cancel_task(
+        self,
+        task_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/agents/tasks/{task_id}/cancel",
+            cancel_token=cancel_token,
+        )
 
-    def list_approvals(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/agents/approvals")
+    def list_approvals(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v1/agents/approvals",
+            cancel_token=cancel_token,
+        )
 
     def approve_action(
         self,
         approval_id: str,
         *,
         note: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/agents/approvals/{approval_id}/approve",
             json={"note": note},
+            cancel_token=cancel_token,
         )
 
     def deny_action(
@@ -382,16 +551,18 @@ class LeonAPIClient:
         approval_id: str,
         *,
         note: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/agents/approvals/{approval_id}/deny",
             json={"note": note},
+            cancel_token=cancel_token,
         )
 
     # --- Speech & Voice ---
-    def get_speech_status(self) -> dict[str, Any]:
-        return self._request("GET", "/api/v1/speech/status")
+    def get_speech_status(self, *, cancel_token: Any | None = None) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/speech/status", cancel_token=cancel_token)
 
     def create_voice_session(
         self,
@@ -399,6 +570,7 @@ class LeonAPIClient:
         language: str = "auto",
         require_wake_word: bool = False,
         chat_session_id: str | None = None,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "language": language,
@@ -406,7 +578,12 @@ class LeonAPIClient:
         }
         if chat_session_id:
             payload["chat_session_id"] = chat_session_id
-        return self._request("POST", "/api/v1/speech/sessions", json=payload)
+        return self._request(
+            "POST",
+            "/api/v1/speech/sessions",
+            json=payload,
+            cancel_token=cancel_token,
+        )
 
     def send_voice_audio(
         self,
@@ -414,11 +591,13 @@ class LeonAPIClient:
         audio_base64: str,
         *,
         play_audio: bool = False,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/speech/sessions/{voice_session_id}/turn",
             json={"audio_base64": audio_base64, "play_audio": play_audio},
+            cancel_token=cancel_token,
         )
 
     def listen_voice_turn(
@@ -427,6 +606,7 @@ class LeonAPIClient:
         *,
         duration_seconds: float = 4.0,
         play_audio: bool = True,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -435,18 +615,31 @@ class LeonAPIClient:
                 "duration_seconds": duration_seconds,
                 "play_audio": play_audio,
             },
+            cancel_token=cancel_token,
         )
 
-    def stop_voice_playback(self, voice_session_id: str) -> dict[str, Any]:
+    def stop_voice_playback(
+        self,
+        voice_session_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/speech/sessions/{voice_session_id}/stop",
+            cancel_token=cancel_token,
         )
 
-    def restart_voice_session(self, voice_session_id: str) -> dict[str, Any]:
+    def restart_voice_session(
+        self,
+        voice_session_id: str,
+        *,
+        cancel_token: Any | None = None,
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/speech/sessions/{voice_session_id}/restart",
+            cancel_token=cancel_token,
         )
 
     def synthesize_speech(
@@ -455,9 +648,11 @@ class LeonAPIClient:
         *,
         language: str = "auto",
         speed: float = 1.0,
+        cancel_token: Any | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/v1/speech/synthesize",
             json={"text": text, "language": language, "speed": speed},
+            cancel_token=cancel_token,
         )

@@ -137,8 +137,10 @@ def test_scenario_1_desktop_conversation_survives_full_app_and_core_restart(
             )
             win1.show()
             win1.navigate_to("chat", animate=False)
+            assert win1.wait_for_tasks() is True
             win1.chat_view.message_input.setText("First message before full restart")
             win1.chat_view.send_btn.click()
+            assert win1.wait_for_tasks() is True
             sid = win1.chat_view.current_session_id
             assert sid is not None
             win1.close()
@@ -157,6 +159,7 @@ def test_scenario_1_desktop_conversation_survives_full_app_and_core_restart(
             win2.show()
             try:
                 win2.navigate_to("chat", animate=False)
+                assert win2.wait_for_tasks() is True
                 assert win2.chat_view.current_session_id == sid
                 transcript = win2.chat_view.transcript_view.toPlainText()
                 assert "First message before full restart" in transcript
@@ -261,12 +264,15 @@ def test_scenario_3_and_4_pdf_book_qa_with_sources_and_research_agent(
             try:
                 # Scenario 3: Upload PDF via Desktop KnowledgeView & get grounded answer + sources
                 win.navigate_to("knowledge", animate=False)
+                assert win.wait_for_tasks() is True
                 win.knowledge_view.file_path_input.setText(str(book_pdf))
                 win.knowledge_view.upload_btn.click()
+                assert win.wait_for_tasks() is True
                 assert win.knowledge_view.docs_list.count() == 1
 
                 win.knowledge_view.query_input.setText("What are the two moons of Mars?")
                 win.knowledge_view.ask_btn.click()
+                assert win.wait_for_tasks() is True
                 assert "Phobos" in win.knowledge_view.answer_view.toPlainText()
                 assert win.knowledge_view.sources_list.count() >= 1
                 assert "mars_exploration.pdf" in win.knowledge_view.sources_list.item(0).text()
@@ -275,10 +281,12 @@ def test_scenario_3_and_4_pdf_book_qa_with_sources_and_research_agent(
                 # Index second source for multi-source Research Agent comparison
                 win.knowledge_view.file_path_input.setText(str(notes_md))
                 win.knowledge_view.upload_btn.click()
+                assert win.wait_for_tasks() is True
                 assert win.knowledge_view.docs_list.count() == 2
 
                 # Scenario 4: Research Agent searches, compares & reports from local KB
                 win.navigate_to("agents", animate=False)
+                assert win.wait_for_tasks() is True
                 res_state = win.agents_view.run_task(
                     "Research Phobos and Mars moons from local knowledge base",
                     agent_override="research",
@@ -298,6 +306,7 @@ def test_scenario_3_and_4_pdf_book_qa_with_sources_and_research_agent(
                             },
                         },
                     ],
+                    wait=True,
                 )
                 assert res_state is not None
                 assert res_state["status"] == "completed"
@@ -413,13 +422,17 @@ def test_scenario_6_voice_request_and_real_voice_response(
             win.show()
             try:
                 win.navigate_to("chat", animate=False)
-                turn = win.chat_view.trigger_voice_listen(duration_seconds=2.0)
+                assert win.wait_for_tasks() is True
+                turn = win.chat_view.trigger_voice_listen(
+                    duration_seconds=2.0,
+                    wait=True,
+                )
                 assert turn is not None
                 assert turn["response_language"] == "ru"
                 assert turn["playback_completed"] is True
                 assert audio_out.played_count == 1
 
-                synth = win.chat_view.speak_last_reply()
+                synth = win.chat_view.speak_last_reply(wait=True)
                 assert synth is not None
                 assert synth["engine"] == "espeak-ng"
                 assert base64.b64decode(synth["audio_base64"]).startswith(b"RIFF")
@@ -452,33 +465,37 @@ def test_scenario_7_ollama_outage_error_reporting_and_recovery(
             win.show()
             try:
                 win.navigate_to("chat", animate=False)
+                assert win.wait_for_tasks() is True
 
                 # 1. Working turn before outage
                 win.chat_view.message_input.setText("Message before outage")
                 win.chat_view.send_btn.click()
+                assert win.wait_for_tasks() is True
                 sid = win.chat_view.current_session_id
                 assert sid is not None
                 assert win.error_banner.isVisible() is False
 
                 # 2. Ollama becomes unavailable
                 ollama_state["offline"] = True
-                win.refresh_connection_status()
+                win.refresh_connection_status(wait=True)
                 assert win.connection_pill.property("status") == "warn"
                 assert "unavailable" in win.connection_pill.text()
 
                 win.chat_view.message_input.setText("Message during outage")
                 win.chat_view.send_btn.click()
+                assert win.wait_for_tasks() is True
                 assert win.error_banner.isVisible() is True
                 assert client.get(f"/api/v1/sessions/{sid}/messages").json()["count"] == 2
 
                 # 3. Ollama recovers -> status returns to ok and dialog continues cleanly
                 ollama_state["offline"] = False
-                win.refresh_connection_status()
+                win.refresh_connection_status(wait=True)
                 assert win.connection_pill.property("status") == "ok"
                 assert win.error_banner.isVisible() is False
 
                 win.chat_view.message_input.setText("Message after recovery")
                 win.chat_view.send_btn.click()
+                assert win.wait_for_tasks() is True
                 assert win.error_banner.isVisible() is False
                 assert client.get(f"/api/v1/sessions/{sid}/messages").json()["count"] == 4
             finally:

@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from apps.desktop.api_client import LeonAPIClient, LeonAPIError
+from apps.desktop.api_client import LeonAPIClient
+from apps.desktop.workers import AsyncTaskRunner, CancellationToken, TaskHandle
 
 
 class AgentsView(QWidget):
@@ -30,12 +31,15 @@ class AgentsView(QWidget):
         api_client: LeonAPIClient,
         *,
         on_error: Callable[[str], None],
+        task_runner: AsyncTaskRunner | None = None,
     ) -> None:
         super().__init__()
         self.api = api_client
         self.on_error = on_error
+        self.task_runner = task_runner or AsyncTaskRunner(self)
         self.selected_task_id: str | None = None
         self.pending_approval_id: str | None = None
+        self._active_handle: TaskHandle | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -70,11 +74,20 @@ class AgentsView(QWidget):
         self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.clicked.connect(lambda _checked=False: self.run_task())
         launch_layout.addWidget(self.run_btn)
+
+        self.cancel_run_btn = QPushButton("Cancel Request")
+        self.cancel_run_btn.setObjectName("DangerButton")
+        self.cancel_run_btn.setVisible(False)
+        self.cancel_run_btn.setEnabled(False)
+        self.cancel_run_btn.clicked.connect(
+            lambda _checked=False: self.cancel_active_request()
+        )
+        launch_layout.addWidget(self.cancel_run_btn)
         root.addWidget(launch_card)
 
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setTextVisible(False)
         self.progress_bar.setVisible(False)
         root.addWidget(self.progress_bar)
 
@@ -138,34 +151,58 @@ class AgentsView(QWidget):
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 2)
 
-    def refresh(self) -> None:
-        try:
-            tasks_data = self.api.list_tasks()
-            approvals_data = self.api.list_approvals()
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return
+    def _set_busy(self, busy: bool) -> None:
+        self.run_btn.setEnabled(not busy)
+        self.approve_btn.setEnabled(not busy)
+        self.deny_btn.setEnabled(not busy)
+        self.cancel_run_btn.setVisible(busy)
+        self.cancel_run_btn.setEnabled(busy)
+        self.progress_bar.setVisible(busy)
 
-        self.tasks_list.blockSignals(True)
-        self.tasks_list.clear()
-        for task in tasks_data.get("tasks", []):
-            label = f"[{task['status']}] ({task['agent_name']}) {task['goal'][:48]}"
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, task["task_id"])
-            self.tasks_list.addItem(item)
-        self.tasks_list.blockSignals(False)
+    def cancel_active_request(self) -> bool:
+        if self._active_handle is not None and not self._active_handle.is_done:
+            return self.task_runner.cancel_handle(self._active_handle)
+        return False
 
-        pending = approvals_data.get("approvals", [])
-        if pending:
-            req = pending[0]
-            self.pending_approval_id = req["approval_id"]
-            self.approval_label.setText(
-                f"Approval required: {req['tool_name']} ({req['access_mode']}) — {req['arguments']}"
-            )
-            self.approval_bar.setVisible(True)
-        else:
-            self.pending_approval_id = None
-            self.approval_bar.setVisible(False)
+    def refresh(self, *, wait: bool = False) -> TaskHandle:
+        def _fetch(token: CancellationToken) -> tuple[dict[str, Any], dict[str, Any]]:
+            tasks_data = self.api.list_tasks(cancel_token=token)
+            approvals_data = self.api.list_approvals(cancel_token=token)
+            return tasks_data, approvals_data
+
+        def _on_success(payload: tuple[dict[str, Any], dict[str, Any]]) -> None:
+            tasks_data, approvals_data = payload
+            self.tasks_list.blockSignals(True)
+            self.tasks_list.clear()
+            for task in tasks_data.get("tasks", []):
+                label = f"[{task['status']}] ({task['agent_name']}) {task['goal'][:48]}"
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, task["task_id"])
+                self.tasks_list.addItem(item)
+            self.tasks_list.blockSignals(False)
+
+            pending = approvals_data.get("approvals", [])
+            if pending:
+                req = pending[0]
+                self.pending_approval_id = req["approval_id"]
+                self.approval_label.setText(
+                    f"Approval required: {req['tool_name']} ({req['access_mode']}) — {req['arguments']}"
+                )
+                self.approval_bar.setVisible(True)
+            else:
+                self.pending_approval_id = None
+                self.approval_bar.setVisible(False)
+
+        handle = self.task_runner.submit(
+            _fetch,
+            label="Refreshing agent tasks and approvals...",
+            key="agents_refresh",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+        return handle
 
     def run_task(
         self,
@@ -173,8 +210,11 @@ class AgentsView(QWidget):
         *,
         agent_override: str | None = None,
         steps: list[dict[str, Any]] | None = None,
-    ) -> dict | None:
-        goal = (goal_override if goal_override is not None else self.goal_input.text()).strip()
+        wait: bool = False,
+    ) -> dict | TaskHandle | None:
+        goal = (
+            goal_override if goal_override is not None else self.goal_input.text()
+        ).strip()
         if not goal:
             return None
 
@@ -185,67 +225,143 @@ class AgentsView(QWidget):
         )
         agent_name = None if agent_choice == "auto" else agent_choice
 
-        self.progress_bar.setVisible(True)
-        self.progress_bar.setValue(40)
-        try:
-            state = self.api.run_agent_task(
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(state: dict[str, Any]) -> None:
+            self.goal_input.clear()
+            self.selected_task_id = state["task_id"]
+            self._render_task(state)
+            self.refresh()
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.run_agent_task(
                 goal,
                 agent_name=agent_name,
                 steps=steps,
-            )
-        except LeonAPIError as error:
-            self.progress_bar.setVisible(False)
-            self.on_error(str(error))
+                cancel_token=token,
+            ),
+            label="Running autonomous agent task...",
+            key="agents_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
+        )
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            self.task_runner.wait_for_all()
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def approve_pending(self, *, wait: bool = False) -> dict | TaskHandle | None:
+        approval_id = self.pending_approval_id
+        if not approval_id:
             return None
 
-        self.progress_bar.setValue(100)
-        self.progress_bar.setVisible(False)
-        self.goal_input.clear()
-        self.selected_task_id = state["task_id"]
-        self._render_task(state)
-        self.refresh()
-        return state
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
 
-    def approve_pending(self) -> dict | None:
-        if not self.pending_approval_id:
-            return None
-        try:
-            state = self.api.approve_action(self.pending_approval_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
-        self.selected_task_id = state["task_id"]
-        self._render_task(state)
-        self.refresh()
-        return state
+        def _on_success(state: dict[str, Any]) -> None:
+            self.selected_task_id = state["task_id"]
+            self._render_task(state)
+            self.refresh()
 
-    def deny_pending(self) -> dict | None:
-        if not self.pending_approval_id:
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.approve_action(
+                approval_id,
+                cancel_token=token,
+            ),
+            label="Approving and resuming agent task...",
+            key="agents_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
+        )
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            self.task_runner.wait_for_all()
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def deny_pending(self, *, wait: bool = False) -> dict | TaskHandle | None:
+        approval_id = self.pending_approval_id
+        if not approval_id:
             return None
-        try:
-            state = self.api.deny_action(
-                self.pending_approval_id,
+
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(state: dict[str, Any]) -> None:
+            self.selected_task_id = state["task_id"]
+            self._render_task(state)
+            self.refresh()
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.deny_action(
+                approval_id,
                 note="Denied in Desktop UI",
-            )
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
-        self.selected_task_id = state["task_id"]
-        self._render_task(state)
-        self.refresh()
-        return state
+                cancel_token=token,
+            ),
+            label="Denying agent approval request...",
+            key="agents_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
+        )
+        handle_ref.append(handle)
+        self._active_handle = handle
 
-    def cancel_selected_task(self) -> dict | None:
-        if not self.selected_task_id:
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            self.task_runner.wait_for_all()
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def cancel_selected_task(self, *, wait: bool = False) -> dict | TaskHandle | None:
+        task_id = self.selected_task_id
+        if not task_id:
             return None
-        try:
-            state = self.api.cancel_task(self.selected_task_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
-        self._render_task(state)
-        self.refresh()
-        return state
+
+        self.cancel_task_btn.setEnabled(False)
+
+        def _on_success(state: dict[str, Any]) -> None:
+            self._render_task(state)
+            self.refresh()
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.cancel_task(task_id, cancel_token=token),
+            label="Cancelling selected agent task...",
+            key="agents_cancel_task",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=lambda: self.cancel_task_btn.setEnabled(True),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            self.task_runner.wait_for_all()
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
 
     def _on_task_selected(
         self,
@@ -257,13 +373,18 @@ class AgentsView(QWidget):
         task_id = current.data(Qt.ItemDataRole.UserRole)
         if not task_id:
             return
-        try:
-            state = self.api.get_task(task_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return
-        self.selected_task_id = task_id
-        self._render_task(state)
+
+        def _on_success(state: dict[str, Any]) -> None:
+            self.selected_task_id = task_id
+            self._render_task(state)
+
+        self.task_runner.submit(
+            lambda token: self.api.get_task(task_id, cancel_token=token),
+            label=f"Loading task {str(task_id)[:8]}...",
+            key="agents_get_task",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+        )
 
     def _render_task(self, state: dict) -> None:
         task_id = html.escape(str(state.get("task_id", ""))[:8])

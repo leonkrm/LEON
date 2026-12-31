@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from apps.desktop.api_client import LeonAPIClient, LeonAPIError
+from apps.desktop.api_client import LeonAPIClient
 from apps.desktop.settings_store import DesktopSettings, DesktopSettingsStore
 from apps.desktop.theme import get_stylesheet
 from apps.desktop.widgets import (
@@ -23,6 +24,7 @@ from apps.desktop.widgets import (
     MemoryView,
     SettingsView,
 )
+from apps.desktop.workers import AsyncTaskRunner, TaskHandle
 
 
 class LeonMainWindow(QMainWindow):
@@ -42,6 +44,9 @@ class LeonMainWindow(QMainWindow):
             base_url=self.settings.api_base_url,
             timeout=self.settings.request_timeout,
         )
+        self.task_runner = AsyncTaskRunner(self)
+        self.task_runner.busy_changed.connect(self._on_busy_changed)
+        self._health_handle: TaskHandle | None = None
 
         self.setWindowTitle("LEON — Personal AI Companion")
         self.resize(self.settings.window_width, self.settings.window_height)
@@ -92,6 +97,12 @@ class LeonMainWindow(QMainWindow):
         self.connection_pill.setWordWrap(True)
         rail_layout.addWidget(self.connection_pill)
 
+        self.reconnect_btn = QPushButton("Reconnect")
+        self.reconnect_btn.clicked.connect(
+            lambda _checked=False: self.refresh_connection_status()
+        )
+        rail_layout.addWidget(self.reconnect_btn)
+
         outer.addWidget(rail)
 
         # --- Right Main Content Area ---
@@ -115,17 +126,45 @@ class LeonMainWindow(QMainWindow):
         self.error_banner.setVisible(False)
         content_layout.addWidget(self.error_banner)
 
+        # Global Non-Blocking Activity / Loading Bar
+        self.busy_bar = QFrame()
+        self.busy_bar.setObjectName("BusyBar")
+        busy_layout = QHBoxLayout(self.busy_bar)
+        busy_layout.setContentsMargins(14, 6, 14, 6)
+        busy_layout.setSpacing(10)
+
+        self.busy_progress = QProgressBar()
+        self.busy_progress.setRange(0, 0)
+        self.busy_progress.setFixedWidth(110)
+        self.busy_progress.setTextVisible(False)
+        busy_layout.addWidget(self.busy_progress)
+
+        self.busy_label = QLabel("Working...")
+        self.busy_label.setObjectName("BusyLabel")
+        busy_layout.addWidget(self.busy_label, stretch=1)
+
+        self.cancel_active_btn = QPushButton("Cancel")
+        self.cancel_active_btn.setObjectName("DangerButton")
+        self.cancel_active_btn.clicked.connect(
+            lambda _checked=False: self.task_runner.cancel_all()
+        )
+        busy_layout.addWidget(self.cancel_active_btn)
+        self.busy_bar.setVisible(False)
+        content_layout.addWidget(self.busy_bar)
+
         # Stacked Views
         self.stack = QStackedWidget()
         self.home_view = HomeView(
             self.api,
             on_navigate=self.navigate_to,
             on_error=self.show_error,
+            task_runner=self.task_runner,
         )
         self.chat_view = ChatView(
             self.api,
             on_error=self.show_error,
             on_session_changed=self._on_chat_session_changed,
+            task_runner=self.task_runner,
         )
         self.chat_view.auto_speak_enabled = self.settings.auto_speak_responses
         self.chat_view.require_wake_word = self.settings.require_wake_word
@@ -133,14 +172,17 @@ class LeonMainWindow(QMainWindow):
         self.knowledge_view = KnowledgeView(
             self.api,
             on_error=self.show_error,
+            task_runner=self.task_runner,
         )
         self.agents_view = AgentsView(
             self.api,
             on_error=self.show_error,
+            task_runner=self.task_runner,
         )
         self.memory_view = MemoryView(
             self.api,
             on_error=self.show_error,
+            task_runner=self.task_runner,
         )
         self.settings_view = SettingsView(
             self.api,
@@ -149,6 +191,7 @@ class LeonMainWindow(QMainWindow):
             on_settings_saved=self._on_settings_saved,
             on_error=self.show_error,
             on_model_changed=self.refresh_connection_status,
+            task_runner=self.task_runner,
         )
 
         self.views: dict[str, QWidget] = {
@@ -178,6 +221,14 @@ class LeonMainWindow(QMainWindow):
         if auto_refresh:
             self.refresh_connection_status()
 
+    def _on_busy_changed(self, is_busy: bool, label: str) -> None:
+        self.busy_label.setText(label or "Working...")
+        self.busy_bar.setVisible(is_busy)
+
+    def wait_for_tasks(self, *, timeout_ms: int = 10000) -> bool:
+        """Wait for all active background Qt tasks while pumping UI events."""
+        return self.task_runner.wait_for_all(timeout_ms=timeout_ms)
+
     def apply_theme(self, theme: str) -> None:
         self.settings.theme = theme
         self.setStyleSheet(get_stylesheet(theme))
@@ -190,27 +241,58 @@ class LeonMainWindow(QMainWindow):
         self.error_label.setText("")
         self.error_banner.setVisible(False)
 
-    def refresh_connection_status(self) -> bool:
-        try:
-            health = self.api.get_health()
-        except LeonAPIError as error:
+    def refresh_connection_status(self, *, wait: bool = False) -> bool | TaskHandle:
+        self.connection_pill.setText("Connecting...")
+        self.connection_pill.setProperty("status", "warn")
+        self._repolish(self.connection_pill)
+        self.reconnect_btn.setEnabled(False)
+
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(health: dict) -> None:
+            self.clear_error()
+            provider = health.get("provider", "model")
+            model = health.get("model", "unknown")
+            status = health.get("provider_status", "unavailable")
+            self.connection_pill.setText(f"{model}\n{provider} · {status}")
+            self.connection_pill.setProperty(
+                "status",
+                "ok" if status == "connected" else "warn",
+            )
+            self._repolish(self.connection_pill)
+
+        def _on_error(error: Exception) -> None:
             self.connection_pill.setText("Core Offline")
             self.connection_pill.setProperty("status", "error")
             self._repolish(self.connection_pill)
             self.show_error(str(error))
-            return False
 
-        self.clear_error()
-        provider = health.get("provider", "model")
-        model = health.get("model", "unknown")
-        status = health.get("provider_status", "unavailable")
-        self.connection_pill.setText(f"{model}\n{provider} · {status}")
-        self.connection_pill.setProperty(
-            "status",
-            "ok" if status == "connected" else "warn",
+        def _on_cancelled() -> None:
+            self.connection_pill.setText("Connection check cancelled")
+            self.connection_pill.setProperty("status", "warn")
+            self._repolish(self.connection_pill)
+
+        def _on_finally() -> None:
+            if handle_ref and self._health_handle is handle_ref[0]:
+                self._health_handle = None
+                self.reconnect_btn.setEnabled(True)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.get_health(cancel_token=token),
+            label="Checking LEON Core connection...",
+            key="core_health",
+            on_success=_on_success,
+            on_error=_on_error,
+            on_cancelled=_on_cancelled,
+            on_finally=_on_finally,
         )
-        self._repolish(self.connection_pill)
-        return True
+        handle_ref.append(handle)
+        self._health_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.error is None and not handle.was_cancelled
+        return handle
 
     def navigate_to(
         self,
@@ -270,6 +352,7 @@ class LeonMainWindow(QMainWindow):
         self.refresh_connection_status()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.task_runner.shutdown(timeout_ms=3000)
         self.settings.window_width = self.width()
         self.settings.window_height = self.height()
         self.settings.last_session_id = self.chat_view.current_session_id

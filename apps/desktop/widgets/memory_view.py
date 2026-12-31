@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -16,7 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from apps.desktop.api_client import LeonAPIClient, LeonAPIError
+from apps.desktop.api_client import LeonAPIClient
+from apps.desktop.workers import AsyncTaskRunner, CancellationToken, TaskHandle
 
 
 class MemoryView(QWidget):
@@ -27,10 +29,12 @@ class MemoryView(QWidget):
         api_client: LeonAPIClient,
         *,
         on_error: Callable[[str], None],
+        task_runner: AsyncTaskRunner | None = None,
     ) -> None:
         super().__init__()
         self.api = api_client
         self.on_error = on_error
+        self.task_runner = task_runner or AsyncTaskRunner(self)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -101,7 +105,7 @@ class MemoryView(QWidget):
         search_row = QHBoxLayout()
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search memories...")
-        self.search_input.returnPressed.connect(self.refresh_entries)
+        self.search_input.returnPressed.connect(lambda: self.refresh_entries())
         search_row.addWidget(self.search_input, stretch=1)
 
         self.search_btn = QPushButton("Search")
@@ -121,28 +125,7 @@ class MemoryView(QWidget):
         self.entries_list = QListWidget()
         root.addWidget(self.entries_list, stretch=1)
 
-    def refresh(self) -> None:
-        try:
-            consent = self.api.get_memory_consent()
-            self.allow_lt_checkbox.setChecked(bool(consent.get("allow_long_term_memory", True)))
-            self.allow_auto_checkbox.setChecked(bool(consent.get("allow_auto_extraction", False)))
-            self.require_confirm_checkbox.setChecked(
-                bool(consent.get("require_explicit_confirmation", True))
-            )
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return
-
-        self.refresh_entries()
-
-    def refresh_entries(self) -> None:
-        query = self.search_input.text().strip() or None
-        try:
-            data = self.api.list_memories(query=query)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return
-
+    def _populate_entries(self, data: dict[str, Any]) -> None:
         self.entries_list.clear()
         for entry in data.get("entries", []):
             label = (
@@ -152,47 +135,131 @@ class MemoryView(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, entry["memory_id"])
             self.entries_list.addItem(item)
 
-    def save_consent(self) -> dict | None:
-        try:
-            res = self.api.update_memory_consent(
-                allow_long_term_memory=self.allow_lt_checkbox.isChecked(),
-                allow_auto_extraction=self.allow_auto_checkbox.isChecked(),
-                require_explicit_confirmation=self.require_confirm_checkbox.isChecked(),
-            )
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
-        return res
+    def refresh(self, *, wait: bool = False) -> TaskHandle:
+        query = self.search_input.text().strip() or None
 
-    def add_memory(self, text_override: str | None = None) -> dict | None:
+        def _fetch(token: CancellationToken) -> tuple[dict[str, Any], dict[str, Any]]:
+            consent = self.api.get_memory_consent(cancel_token=token)
+            entries = self.api.list_memories(query=query, cancel_token=token)
+            return consent, entries
+
+        def _on_success(payload: tuple[dict[str, Any], dict[str, Any]]) -> None:
+            consent, entries = payload
+            self.allow_lt_checkbox.setChecked(
+                bool(consent.get("allow_long_term_memory", True))
+            )
+            self.allow_auto_checkbox.setChecked(
+                bool(consent.get("allow_auto_extraction", False))
+            )
+            self.require_confirm_checkbox.setChecked(
+                bool(consent.get("require_explicit_confirmation", True))
+            )
+            self._populate_entries(entries)
+
+        handle = self.task_runner.submit(
+            _fetch,
+            label="Loading persistent memory...",
+            key="memory_refresh",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+        return handle
+
+    def refresh_entries(self, *, wait: bool = False) -> TaskHandle:
+        query = self.search_input.text().strip() or None
+        self.search_btn.setEnabled(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.list_memories(query=query, cancel_token=token),
+            label="Searching memories...",
+            key="memory_entries",
+            on_success=self._populate_entries,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=lambda: self.search_btn.setEnabled(True),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+        return handle
+
+    def save_consent(self, *, wait: bool = False) -> dict | TaskHandle | None:
+        allow_lt = self.allow_lt_checkbox.isChecked()
+        allow_auto = self.allow_auto_checkbox.isChecked()
+        require_confirm = self.require_confirm_checkbox.isChecked()
+        self.save_consent_btn.setEnabled(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.update_memory_consent(
+                allow_long_term_memory=allow_lt,
+                allow_auto_extraction=allow_auto,
+                require_explicit_confirmation=require_confirm,
+                cancel_token=token,
+            ),
+            label="Saving memory consent settings...",
+            key="memory_consent",
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=lambda: self.save_consent_btn.setEnabled(True),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def add_memory(
+        self,
+        text_override: str | None = None,
+        *,
+        wait: bool = False,
+    ) -> dict | TaskHandle | None:
         content = (
             text_override if text_override is not None else self.memory_input.text()
         ).strip()
         if not content:
             return None
-        try:
-            created = self.api.create_memory(
+
+        category = self.category_combo.currentText()
+        importance = self.importance_spin.value()
+        self.add_memory_btn.setEnabled(False)
+
+        def _on_success(_: dict[str, Any]) -> None:
+            self.memory_input.clear()
+            self.refresh_entries()
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.create_memory(
                 content,
-                category=self.category_combo.currentText(),
-                importance=self.importance_spin.value(),
-            )
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
+                category=category,
+                importance=importance,
+                cancel_token=token,
+            ),
+            label="Saving long-term memory...",
+            key="memory_create",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=lambda: self.add_memory_btn.setEnabled(True),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
 
-        self.memory_input.clear()
-        self.refresh_entries()
-        return created
-
-    def delete_selected(self) -> bool:
+    def delete_selected(self, *, wait: bool = False) -> bool | TaskHandle:
         item = self.entries_list.currentItem()
         if item is None:
             return False
         mem_id = item.data(Qt.ItemDataRole.UserRole)
-        try:
-            self.api.delete_memory(mem_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return False
-        self.refresh_entries()
-        return True
+        self.delete_btn.setEnabled(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.delete_memory(mem_id, cancel_token=token),
+            label="Deleting memory entry...",
+            key="memory_delete",
+            on_success=lambda _: self.refresh_entries(),
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=lambda: self.delete_btn.setEnabled(True),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.error is None and not handle.was_cancelled
+        return handle

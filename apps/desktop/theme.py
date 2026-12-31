@@ -144,6 +144,18 @@ def get_stylesheet(theme: str = THEME_DARK) -> str:
         background: transparent;
     }}
 
+    QFrame#BusyBar {{
+        background-color: {t["bg_surface"]};
+        border-bottom: 1px solid {t["border"]};
+    }}
+
+    QLabel#BusyLabel {{
+        color: {t["text_secondary"]};
+        font-size: 12px;
+        font-weight: 600;
+        background: transparent;
+    }}
+
     QLabel#StatusPill {{
         padding: 4px 10px;
         border-radius: 10px;

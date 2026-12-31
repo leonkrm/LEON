@@ -1,5 +1,6 @@
 from collections.abc import Callable
 import html
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -17,7 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from apps.desktop.api_client import LeonAPIClient, LeonAPIError
+from apps.desktop.api_client import LeonAPIClient
+from apps.desktop.workers import AsyncTaskRunner, TaskHandle
 
 
 class KnowledgeView(QWidget):
@@ -28,11 +30,14 @@ class KnowledgeView(QWidget):
         api_client: LeonAPIClient,
         *,
         on_error: Callable[[str], None],
+        task_runner: AsyncTaskRunner | None = None,
     ) -> None:
         super().__init__()
         self.api = api_client
         self.on_error = on_error
+        self.task_runner = task_runner or AsyncTaskRunner(self)
         self.last_sources: list[dict] = []
+        self._active_handle: TaskHandle | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -114,7 +119,9 @@ class KnowledgeView(QWidget):
 
         ask_row = QHBoxLayout()
         self.query_input = QLineEdit()
-        self.query_input.setPlaceholderText("Ask a question about your indexed documents...")
+        self.query_input.setPlaceholderText(
+            "Ask a question about your indexed documents..."
+        )
         self.query_input.returnPressed.connect(lambda: self.ask_question())
         ask_row.addWidget(self.query_input, stretch=1)
 
@@ -130,6 +137,15 @@ class KnowledgeView(QWidget):
             lambda _checked=False: self.ask_question()
         )
         ask_row.addWidget(self.ask_btn)
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("DangerButton")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(
+            lambda _checked=False: self.cancel_active_request()
+        )
+        ask_row.addWidget(self.cancel_btn)
         qa_layout.addLayout(ask_row)
 
         self.answer_view = QTextBrowser()
@@ -147,6 +163,20 @@ class KnowledgeView(QWidget):
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 2)
 
+    def _set_busy(self, busy: bool) -> None:
+        self.upload_btn.setEnabled(not busy)
+        self.reindex_btn.setEnabled(not busy)
+        self.delete_doc_btn.setEnabled(not busy)
+        self.search_btn.setEnabled(not busy)
+        self.ask_btn.setEnabled(not busy)
+        self.cancel_btn.setVisible(busy)
+        self.cancel_btn.setEnabled(busy)
+
+    def cancel_active_request(self) -> bool:
+        if self._active_handle is not None and not self._active_handle.is_done:
+            return self.task_runner.cancel_handle(self._active_handle)
+        return False
+
     def _browse_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -157,41 +187,84 @@ class KnowledgeView(QWidget):
         if path:
             self.file_path_input.setText(path)
 
-    def refresh(self) -> None:
-        try:
-            data = self.api.list_documents()
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return
+    def refresh(self, *, wait: bool = False) -> TaskHandle:
+        def _on_success(data: dict[str, Any]) -> None:
+            self.docs_list.clear()
+            for doc in data.get("documents", []):
+                pages = f" · {doc['page_count']}p" if doc.get("page_count") else ""
+                label = (
+                    f"{doc['filename']} ({doc['file_type']}{pages} · "
+                    f"{doc['chunk_count']} chunks)"
+                )
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, doc["doc_id"])
+                self.docs_list.addItem(item)
 
-        self.docs_list.clear()
-        for doc in data.get("documents", []):
-            pages = f" · {doc['page_count']}p" if doc.get("page_count") else ""
-            label = f"{doc['filename']} ({doc['file_type']}{pages} · {doc['chunk_count']} chunks)"
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, doc["doc_id"])
-            self.docs_list.addItem(item)
+        handle = self.task_runner.submit(
+            lambda token: self.api.list_documents(cancel_token=token),
+            label="Loading indexed documents...",
+            key="kb_list",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+        )
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+        return handle
 
-    def ingest_document(self, file_path: str | None = None, *, reindex: bool = False) -> dict | None:
-        path = (file_path if file_path is not None else self.file_path_input.text()).strip()
+    def ingest_document(
+        self,
+        file_path: str | None = None,
+        *,
+        reindex: bool = False,
+        wait: bool = False,
+    ) -> dict | TaskHandle | None:
+        path = (
+            file_path if file_path is not None else self.file_path_input.text()
+        ).strip()
         if not path:
             self.on_error("Please choose a file path to index.")
             return None
 
-        try:
-            result = self.api.ingest_document(path, reindex=reindex)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
 
-        self.file_path_input.clear()
-        self.refresh()
-        doc = result["document"]
-        self.answer_view.setHtml(
-            f"<p><b>Indexed:</b> {html.escape(doc['filename'])} "
-            f"({result['chunks_indexed']} chunks).</p>"
+        def _on_success(result: dict[str, Any]) -> None:
+            self.file_path_input.clear()
+            doc = result["document"]
+            self.answer_view.setHtml(
+                f"<p><b>Indexed:</b> {html.escape(doc['filename'])} "
+                f"({result['chunks_indexed']} chunks).</p>"
+            )
+            self.refresh()
+
+        def _on_cancelled() -> None:
+            self.answer_view.setHtml("<p><i>Document indexing cancelled.</i></p>")
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.ingest_document(
+                path,
+                reindex=reindex,
+                cancel_token=token,
+            ),
+            label="Indexing document into Knowledge Base...",
+            key="kb_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_cancelled=_on_cancelled,
+            on_finally=_on_finally,
         )
-        return result
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
 
     def _selected_doc_id(self) -> str | None:
         item = self.docs_list.currentItem()
@@ -199,66 +272,156 @@ class KnowledgeView(QWidget):
             return None
         return item.data(Qt.ItemDataRole.UserRole)
 
-    def reindex_selected(self) -> dict | None:
+    def reindex_selected(self, *, wait: bool = False) -> dict | TaskHandle | None:
         doc_id = self._selected_doc_id()
         if not doc_id:
             return None
-        try:
-            res = self.api.reindex_document(doc_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
-        self.refresh()
-        return res
 
-    def delete_selected(self) -> bool:
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.reindex_document(doc_id, cancel_token=token),
+            label="Re-indexing document...",
+            key="kb_op",
+            on_success=lambda _: self.refresh(),
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
+        )
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def delete_selected(self, *, wait: bool = False) -> bool | TaskHandle:
         doc_id = self._selected_doc_id()
         if not doc_id:
             return False
-        try:
-            self.api.delete_document(doc_id)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return False
-        self.refresh()
-        return True
 
-    def search_documents(self, query_override: str | None = None) -> dict | None:
-        query = (query_override if query_override is not None else self.query_input.text()).strip()
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.delete_document(doc_id, cancel_token=token),
+            label="Removing document from Knowledge Base...",
+            key="kb_op",
+            on_success=lambda _: self.refresh(),
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
+        )
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.error is None and not handle.was_cancelled
+        return handle
+
+    def search_documents(
+        self,
+        query_override: str | None = None,
+        *,
+        wait: bool = False,
+    ) -> dict | TaskHandle | None:
+        query = (
+            query_override if query_override is not None else self.query_input.text()
+        ).strip()
         if not query:
             return None
-        try:
-            res = self.api.search_knowledge(query)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
 
-        sources = res.get("results", [])
-        self._render_sources(sources)
-        self.answer_view.setHtml(
-            f"<p><b>Search matches:</b> {len(sources)} relevant fragment(s) found.</p>"
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(res: dict[str, Any]) -> None:
+            sources = res.get("results", [])
+            self._render_sources(sources)
+            self.answer_view.setHtml(
+                f"<p><b>Search matches:</b> {len(sources)} relevant fragment(s) found.</p>"
+            )
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.search_knowledge(query, cancel_token=token),
+            label="Searching Knowledge Base...",
+            key="kb_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_finally=_on_finally,
         )
-        return res
+        handle_ref.append(handle)
+        self._active_handle = handle
 
-    def ask_question(self, query_override: str | None = None) -> dict | None:
-        query = (query_override if query_override is not None else self.query_input.text()).strip()
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
+
+    def ask_question(
+        self,
+        query_override: str | None = None,
+        *,
+        wait: bool = False,
+    ) -> dict | TaskHandle | None:
+        query = (
+            query_override if query_override is not None else self.query_input.text()
+        ).strip()
         if not query:
             return None
-        try:
-            res = self.api.ask_knowledge(query)
-        except LeonAPIError as error:
-            self.on_error(str(error))
-            return None
 
-        grounded_badge = (
-            "Grounded Answer" if res.get("grounded") else "No Matching Sources"
+        self._set_busy(True)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(res: dict[str, Any]) -> None:
+            grounded_badge = (
+                "Grounded Answer" if res.get("grounded") else "No Matching Sources"
+            )
+            escaped = html.escape(res.get("answer", "")).replace("\n", "<br/>")
+            self.answer_view.setHtml(
+                f"<div style='padding:6px;'><b>{grounded_badge}</b><br/><br/>{escaped}</div>"
+            )
+            self._render_sources(res.get("sources", []))
+
+        def _on_cancelled() -> None:
+            self.answer_view.setHtml("<p><i>Knowledge query cancelled.</i></p>")
+
+        def _on_finally() -> None:
+            if handle_ref and self._active_handle is handle_ref[0]:
+                self._active_handle = None
+                self._set_busy(False)
+
+        handle = self.task_runner.submit(
+            lambda token: self.api.ask_knowledge(query, cancel_token=token),
+            label="Generating grounded answer from Knowledge Base...",
+            key="kb_op",
+            on_success=_on_success,
+            on_error=lambda err: self.on_error(str(err)),
+            on_cancelled=_on_cancelled,
+            on_finally=_on_finally,
         )
-        escaped = html.escape(res.get("answer", "")).replace("\n", "<br/>")
-        self.answer_view.setHtml(
-            f"<div style='padding:6px;'><b>{grounded_badge}</b><br/><br/>{escaped}</div>"
-        )
-        self._render_sources(res.get("sources", []))
-        return res
+        handle_ref.append(handle)
+        self._active_handle = handle
+
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.result if handle.error is None and not handle.was_cancelled else None
+        return handle
 
     def _render_sources(self, sources: list[dict]) -> None:
         self.last_sources = list(sources)

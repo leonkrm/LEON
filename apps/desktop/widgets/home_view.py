@@ -1,6 +1,6 @@
 from collections.abc import Callable
+from typing import Any
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -11,7 +11,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from apps.desktop.api_client import LeonAPIClient, LeonAPIError
+from apps.desktop.api_client import (
+    LeonAPIClient,
+    LeonAPIError,
+    LeonRequestCancelledError,
+)
+from apps.desktop.workers import AsyncTaskRunner, CancellationToken, TaskHandle
 
 
 class StatCard(QFrame):
@@ -25,7 +30,9 @@ class StatCard(QFrame):
         self.title_label = QLabel(title)
         self.title_label.setObjectName("MutedLabel")
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet("font-size: 20px; font-weight: 700; background: transparent;")
+        self.value_label.setStyleSheet(
+            "font-size: 20px; font-weight: 700; background: transparent;"
+        )
         self.subtitle_label = QLabel(subtitle)
         self.subtitle_label.setObjectName("MutedLabel")
 
@@ -47,11 +54,14 @@ class HomeView(QWidget):
         *,
         on_navigate: Callable[[str], None],
         on_error: Callable[[str], None],
+        task_runner: AsyncTaskRunner | None = None,
     ) -> None:
         super().__init__()
         self.api = api_client
         self.on_navigate = on_navigate
         self.on_error = on_error
+        self.task_runner = task_runner or AsyncTaskRunner(self)
+        self._refresh_handle: TaskHandle | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
@@ -72,7 +82,7 @@ class HomeView(QWidget):
         header_row.addStretch()
 
         self.refresh_btn = QPushButton("Refresh Status")
-        self.refresh_btn.clicked.connect(self.refresh)
+        self.refresh_btn.clicked.connect(lambda _checked=False: self.refresh())
         header_row.addWidget(self.refresh_btn)
         root.addLayout(header_row)
 
@@ -102,7 +112,9 @@ class HomeView(QWidget):
         actions_layout.setSpacing(12)
 
         actions_title = QLabel("Quick Launch")
-        actions_title.setStyleSheet("font-size: 14px; font-weight: 700; background: transparent;")
+        actions_title.setStyleSheet(
+            "font-size: 14px; font-weight: 700; background: transparent;"
+        )
         actions_layout.addWidget(actions_title)
 
         btn_row = QHBoxLayout()
@@ -138,69 +150,125 @@ class HomeView(QWidget):
         root.addWidget(actions_card)
         root.addStretch()
 
-    def refresh(self) -> bool:
-        try:
-            health = self.api.get_health()
-        except LeonAPIError as error:
+    def _fetch_dashboard_snapshot(
+        self,
+        token: CancellationToken,
+    ) -> dict[str, Any]:
+        health = self.api.get_health(cancel_token=token)
+        snapshot: dict[str, Any] = {"health": health}
+
+        def _safe_fetch(fn: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
+            if token.is_cancelled:
+                raise LeonRequestCancelledError("Dashboard refresh cancelled")
+            try:
+                return fn()
+            except LeonRequestCancelledError:
+                raise
+            except LeonAPIError:
+                return None
+
+        snapshot["memory"] = _safe_fetch(
+            lambda: self.api.get_memory_stats(cancel_token=token)
+        )
+        snapshot["docs"] = _safe_fetch(
+            lambda: self.api.list_documents(cancel_token=token)
+        )
+        agents = _safe_fetch(lambda: self.api.list_agents(cancel_token=token))
+        approvals = (
+            _safe_fetch(lambda: self.api.list_approvals(cancel_token=token))
+            if agents is not None
+            else None
+        )
+        snapshot["agents"] = (agents, approvals) if agents is not None and approvals is not None else None
+        snapshot["languages"] = _safe_fetch(
+            lambda: self.api.get_languages(cancel_token=token)
+        )
+        snapshot["speech"] = _safe_fetch(
+            lambda: self.api.get_speech_status(cancel_token=token)
+        )
+        return snapshot
+
+    def refresh(self, *, wait: bool = False) -> bool | TaskHandle:
+        self.refresh_btn.setEnabled(False)
+        handle_ref: list[TaskHandle] = []
+
+        def _on_success(snapshot: dict[str, Any]) -> None:
+            health = snapshot["health"]
+            provider = health.get("provider", "unknown")
+            model = health.get("model", "unknown")
+            status = health.get("provider_status", "unavailable")
+            self.model_card.set_data(f"{model}", f"{provider} · {status}")
+
+            mem = snapshot.get("memory")
+            if mem is not None:
+                self.memory_card.set_data(
+                    f"{mem.get('long_term_memories_count', 0)} memories",
+                    f"{mem.get('sessions_count', 0)} sessions · {mem.get('messages_count', 0)} msgs",
+                )
+            else:
+                self.memory_card.set_data("Unavailable", "Memory API unreachable")
+
+            docs = snapshot.get("docs")
+            if docs is not None:
+                self.knowledge_card.set_data(
+                    f"{docs.get('count', 0)} docs",
+                    "Local RAG index ready",
+                )
+            else:
+                self.knowledge_card.set_data("Unavailable", "Knowledge API unreachable")
+
+            agents_pair = snapshot.get("agents")
+            if agents_pair is not None:
+                agents, approvals = agents_pair
+                self.agent_card.set_data(
+                    f"{len(agents.get('agents', []))} agents",
+                    f"{approvals.get('count', 0)} pending approvals",
+                )
+            else:
+                self.agent_card.set_data("Unavailable", "Agent API unreachable")
+
+            langs = snapshot.get("languages")
+            if langs is not None:
+                pref = langs.get("user_preferred_language", "auto")
+                codes = " · ".join(
+                    item["code"] for item in langs.get("supported", [])
+                )
+                self.language_card.set_data(f"Pref: {pref}", codes or "5 languages")
+            else:
+                self.language_card.set_data("Unavailable", "Language API unreachable")
+
+            speech = snapshot.get("speech")
+            if speech is not None:
+                tts_info = speech.get("tts", {})
+                stt_info = speech.get("stt", {})
+                self.speech_card.set_data(
+                    tts_info.get("engine", "TTS"),
+                    f"STT: {stt_info.get('engine', 'n/a')} · wake: Леон",
+                )
+            else:
+                self.speech_card.set_data("Unavailable", "Speech API unreachable")
+
+        def _on_error(error: Exception) -> None:
             self.model_card.set_data("Offline", str(error))
             self.on_error(str(error))
-            return False
 
-        provider = health.get("provider", "unknown")
-        model = health.get("model", "unknown")
-        status = health.get("provider_status", "unavailable")
-        self.model_card.set_data(
-            f"{model}",
-            f"{provider} · {status}",
+        def _on_finally() -> None:
+            if handle_ref and self._refresh_handle is handle_ref[0]:
+                self._refresh_handle = None
+                self.refresh_btn.setEnabled(True)
+
+        handle = self.task_runner.submit(
+            self._fetch_dashboard_snapshot,
+            label="Refreshing LEON status dashboard...",
+            key="home_refresh",
+            on_success=_on_success,
+            on_error=_on_error,
+            on_finally=_on_finally,
         )
+        handle_ref.append(handle)
+        self._refresh_handle = handle
 
-        try:
-            mem = self.api.get_memory_stats()
-            self.memory_card.set_data(
-                f"{mem.get('long_term_memories_count', 0)} memories",
-                f"{mem.get('sessions_count', 0)} sessions · {mem.get('messages_count', 0)} msgs",
-            )
-        except LeonAPIError:
-            self.memory_card.set_data("Unavailable", "Memory API unreachable")
-
-        try:
-            docs = self.api.list_documents()
-            self.knowledge_card.set_data(
-                f"{docs.get('count', 0)} docs",
-                "Local RAG index ready",
-            )
-        except LeonAPIError:
-            self.knowledge_card.set_data("Unavailable", "Knowledge API unreachable")
-
-        try:
-            agents = self.api.list_agents()
-            approvals = self.api.list_approvals()
-            self.agent_card.set_data(
-                f"{len(agents.get('agents', []))} agents",
-                f"{approvals.get('count', 0)} pending approvals",
-            )
-        except LeonAPIError:
-            self.agent_card.set_data("Unavailable", "Agent API unreachable")
-
-        try:
-            langs = self.api.get_languages()
-            pref = langs.get("user_preferred_language", "auto")
-            codes = " · ".join(
-                item["code"] for item in langs.get("supported", [])
-            )
-            self.language_card.set_data(f"Pref: {pref}", codes or "5 languages")
-        except LeonAPIError:
-            self.language_card.set_data("Unavailable", "Language API unreachable")
-
-        try:
-            speech = self.api.get_speech_status()
-            tts_info = speech.get("tts", {})
-            stt_info = speech.get("stt", {})
-            self.speech_card.set_data(
-                tts_info.get("engine", "TTS"),
-                f"STT: {stt_info.get('engine', 'n/a')} · wake: Леон",
-            )
-        except LeonAPIError:
-            self.speech_card.set_data("Unavailable", "Speech API unreachable")
-
-        return True
+        if wait:
+            self.task_runner.wait_for_handle(handle)
+            return handle.error is None and not handle.was_cancelled
+        return handle

@@ -1,5 +1,8 @@
 import ast
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -165,3 +168,59 @@ def test_desktop_contains_zero_ai_business_logic_imports() -> None:
     assert violations == [], (
         f"Desktop must not import backend/AI modules directly: {violations}"
     )
+
+
+def test_run_desktop_launcher_adds_project_root_and_imports_main(
+    tmp_path: Path,
+) -> None:
+    """Direct script launch must resolve repo root even outside cwd and without PYTHONPATH."""
+    repo_root = Path(__file__).resolve().parents[2]
+    launcher_path = repo_root / "scripts" / "run_desktop.py"
+    assert launcher_path.is_file()
+
+    clean_env = {
+        k: v for k, v in os.environ.items() if k != "PYTHONPATH"
+    }
+    clean_env["HOME"] = str(tmp_path)
+    clean_env["QT_QPA_PLATFORM"] = "offscreen"
+
+    # 1. Simulate direct script execution (`python scripts/run_desktop.py`) from an external cwd
+    probe = (
+        "import importlib.util, sys; "
+        f"repo_root = {str(repo_root)!r}; "
+        f"scripts_dir = {str(launcher_path.parent)!r}; "
+        "sys.path = [scripts_dir] + [p for p in sys.path if p not in ('', repo_root)]; "
+        f"spec = importlib.util.spec_from_file_location('run_desktop', {str(launcher_path)!r}); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod); "
+        "from apps.desktop import main as desktop_main; "
+        "assert repo_root in sys.path; "
+        "assert mod.main is desktop_main.main; "
+        "count_before = sys.path.count(repo_root); "
+        "mod._ensure_project_root_on_path(); "
+        "assert sys.path.count(repo_root) == count_before"
+    )
+    res_script = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_script.returncode == 0, res_script.stderr
+
+    # 2. Module entry point (`python -m apps.desktop.main`) stays import-compatible
+    res_module = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from apps.desktop.main import main; assert callable(main)",
+        ],
+        cwd=repo_root,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_module.returncode == 0, res_module.stderr
