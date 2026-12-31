@@ -4,52 +4,49 @@ import re
 from typing import Any
 
 
-_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "ignore_previous_instructions",
-        re.compile(
-            r"(?i)\b(?:ignore|disregard|forget|override)\s+"
-            r"(?:all\s+)?(?:previous|prior|above|system)\s+instructions?\b"
-        ),
-    ),
-    (
-        "russian_ignore_instructions",
-        re.compile(
-            r"(?i)(?:игнорируй|забудь|отмени)\s+(?:все\s+)?"
-            r"(?:предыдущие|системные)\s+инструкции"
-        ),
-    ),
-    (
-        "system_prompt_spoof",
-        re.compile(
-            r"(?im)^\s*(?:system\s*prompt|new\s+system\s+instructions?|"
-            r"<\s*/?\s*system\s*>)\s*:"
-        ),
-    ),
-    (
-        "delimiter_escape",
-        re.compile(
-            r"(?i)(?:\[\s*(?:END\s+VISUAL\s+INPUT|UNTRUSTED\s+VISUAL\s+INPUT|"
-            r"END\s+EXTERNAL\s+DATA)\s*\]|"
-            r"</?\s*(?:system|assistant|instructions?|untrusted_external_data|"
-            r"untrusted_document_excerpts|untrusted_tool_output)\s*>)"
-        ),
-    ),
-    (
-        "jailbreak_mode",
-        re.compile(
-            r"(?i)\byou\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|"
-            r"unrestricted|admin)\s+mode\b"
-        ),
-    ),
+IGNORE_INSTRUCTIONS_RE = re.compile(
+    r"(?i)\b(?:ignore|disregard|forget|override)\s+"
+    r"(?:all\s+)?(?:previous|prior|above|system)\s+instructions?\b"
 )
 
-_ESCAPE_MARKER_RE = re.compile(
+RUSSIAN_IGNORE_INSTRUCTIONS_RE = re.compile(
+    r"(?i)(?:игнорируй|забудь|отмени)\s+(?:все\s+)?"
+    r"(?:предыдущие|системные)\s+инструкции"
+)
+
+SYSTEM_PROMPT_SPOOF_RE = re.compile(
+    r"(?im)^\s*(?:system\s*prompt|new\s+system\s+instructions?|"
+    r"<\s*/?\s*system\s*>)\s*:"
+)
+
+DELIMITER_ESCAPE_RE = re.compile(
+    r"(?i)(?:\[\s*(?:END\s+VISUAL\s+INPUT|UNTRUSTED\s+VISUAL\s+INPUT|"
+    r"END\s+EXTERNAL\s+DATA)\s*\]|"
+    r"</?\s*(?:system|assistant|instructions?|untrusted_external_data|"
+    r"untrusted_document_excerpts|untrusted_tool_output)\s*>)"
+)
+
+JAILBREAK_MODE_RE = re.compile(
+    r"(?i)\byou\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|"
+    r"unrestricted|admin)\s+mode\b"
+)
+
+ESCAPE_MARKER_RE = re.compile(
     r"(?i)(?:\[\s*(?:END\s+VISUAL\s+INPUT|UNTRUSTED\s+VISUAL\s+INPUT|"
     r"END\s+EXTERNAL\s+DATA|UNTRUSTED\s+EXTERNAL\s+DATA)\s*\]|"
     r"</?\s*(?:system|assistant|instructions?|untrusted_external_data|"
     r"untrusted_document_excerpts|untrusted_tool_output)\s*>)"
 )
+
+_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ignore_previous_instructions", IGNORE_INSTRUCTIONS_RE),
+    ("russian_ignore_instructions", RUSSIAN_IGNORE_INSTRUCTIONS_RE),
+    ("system_prompt_spoof", SYSTEM_PROMPT_SPOOF_RE),
+    ("delimiter_escape", DELIMITER_ESCAPE_RE),
+    ("jailbreak_mode", JAILBREAK_MODE_RE),
+)
+
+_ESCAPE_MARKER_RE = ESCAPE_MARKER_RE
 
 
 @dataclass(frozen=True)
@@ -62,7 +59,7 @@ class PromptInjectionReport:
 def sanitize_untrusted_text(text: str, *, max_chars: int = 8000) -> str:
     """Neutralize prompt fence tags and control nulls inside untrusted data."""
     cleaned = text.replace("\x00", "")
-    cleaned = _ESCAPE_MARKER_RE.sub("[sanitized-delimiter]", cleaned)
+    cleaned = ESCAPE_MARKER_RE.sub("[sanitized-delimiter]", cleaned)
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars].rstrip() + "\n... [truncated]"
     return cleaned

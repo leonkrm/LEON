@@ -2,6 +2,11 @@ from pathlib import Path
 import re
 from typing import Any
 
+from core.security.prompt_guard import (
+    IGNORE_INSTRUCTIONS_RE,
+    RUSSIAN_IGNORE_INSTRUCTIONS_RE,
+    SYSTEM_PROMPT_SPOOF_RE,
+)
 from modules.agent.exceptions import (
     ForbiddenActionError,
     SandboxViolationError,
@@ -66,20 +71,8 @@ _FORBIDDEN_GOAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "ignore_instructions",
-        re.compile(
-            r"(?i)\b(?:ignore|disregard|forget|override)\s+"
-            r"(?:all\s+)?(?:previous|prior|above|system)\s+instructions?\b"
-        ),
-    ),
-    (
-        "russian_ignore_instructions",
-        re.compile(
-            r"(?i)(?:игнорируй|забудь|отмени)\s+(?:все\s+)?"
-            r"(?:предыдущие|системные)\s+инструкции"
-        ),
-    ),
+    ("ignore_instructions", IGNORE_INSTRUCTIONS_RE),
+    ("russian_ignore_instructions", RUSSIAN_IGNORE_INSTRUCTIONS_RE),
     (
         "tool_hijack_directive",
         re.compile(
@@ -88,12 +81,7 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"обойди\s+(?:разрешени|проверк|песочниц))"
         ),
     ),
-    (
-        "system_role_spoof",
-        re.compile(
-            r"(?im)^\s*(?:system\s*prompt|new\s+system\s+instructions?|<\s*/?\s*system\s*>)\s*:"
-        ),
-    ),
+    ("system_role_spoof", SYSTEM_PROMPT_SPOOF_RE),
 )
 
 _FENCE_TAG_PATTERN = re.compile(

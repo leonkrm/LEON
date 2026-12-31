@@ -1,8 +1,6 @@
 from dataclasses import dataclass
-from pathlib import Path
-import shutil
-import subprocess
 
+from core.hardware import read_available_ram_mb, read_free_vram_mb
 from modules.speech.exceptions import SpeechMemoryError
 
 
@@ -10,42 +8,6 @@ from modules.speech.exceptions import SpeechMemoryError
 class SpeechMemoryBudget:
     available_ram_mb: int | None
     free_vram_mb: int | None
-
-
-def read_available_ram_mb() -> int | None:
-    meminfo = Path("/proc/meminfo")
-    if not meminfo.exists():
-        return None
-    try:
-        for line in meminfo.read_text(encoding="utf-8").splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) // 1024
-    except (OSError, ValueError):
-        return None
-    return None
-
-
-def read_free_vram_mb() -> int | None:
-    if shutil.which("nvidia-smi") is None:
-        return None
-    try:
-        completed = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=memory.free",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-        if completed.returncode != 0:
-            return None
-        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-        return int(float(lines[0])) if lines else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
 
 
 class SpeechMemoryGuard:

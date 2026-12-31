@@ -35,6 +35,10 @@ _LOG_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
     ),
     (
+        "slack_token",
+        re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
+    ),
+    (
         "jwt",
         re.compile(
             r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"

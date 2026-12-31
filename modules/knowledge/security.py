@@ -1,35 +1,19 @@
 import re
 
+from core.security.prompt_guard import (
+    IGNORE_INSTRUCTIONS_RE,
+    JAILBREAK_MODE_RE,
+    RUSSIAN_IGNORE_INSTRUCTIONS_RE,
+    SYSTEM_PROMPT_SPOOF_RE,
+)
 from modules.knowledge.models import SourceCitation
 
 
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "ignore_instructions",
-        re.compile(
-            r"(?i)\b(?:ignore|disregard|forget|override)\s+"
-            r"(?:all\s+)?(?:previous|prior|above|system)\s+instructions?\b"
-        ),
-    ),
-    (
-        "russian_ignore_instructions",
-        re.compile(
-            r"(?i)(?:игнорируй|забудь|отмени)\s+(?:все\s+)?"
-            r"(?:предыдущие|системные)\s+инструкции"
-        ),
-    ),
-    (
-        "system_role_spoof",
-        re.compile(
-            r"(?im)^\s*(?:system\s*prompt|new\s+system\s+instructions?|<\s*/?\s*system\s*>)\s*:"
-        ),
-    ),
-    (
-        "identity_hijack",
-        re.compile(
-            r"(?i)\byou\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|unrestricted|admin)\s+mode\b"
-        ),
-    ),
+    ("ignore_instructions", IGNORE_INSTRUCTIONS_RE),
+    ("russian_ignore_instructions", RUSSIAN_IGNORE_INSTRUCTIONS_RE),
+    ("system_role_spoof", SYSTEM_PROMPT_SPOOF_RE),
+    ("identity_hijack", JAILBREAK_MODE_RE),
 )
 
 _FENCE_TAG_PATTERN = re.compile(

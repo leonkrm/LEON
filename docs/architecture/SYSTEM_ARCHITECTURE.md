@@ -4,7 +4,7 @@
 
 LEON follows a **modular monolith with strict layer boundaries**:
 
-- **Thin Orchestrator (`core/orchestrator/main.py`)** exposes REST APIs, FastAPI `lifespan` resource management, ASGI security middleware, and Dependency Injection. Business logic never lives in route handlers.
+- **Modular Orchestrator (`core/orchestrator/`)** separates thin app assembly (`main.py`, `create_app()`), service composition & `lifespan` (`lifespan.py`), FastAPI DI providers (`dependencies.py`), shared conversation turn execution (`chat_service.py`), serializers (`serializers.py`), grouped Pydantic schemas (`schemas/`), and 10 domain `APIRouter` modules (`routers/`). Business logic stays in services/modules rather than route handlers.
 - **Independent Domain Modules (`modules/*`)** own their own contracts, storage, resource guards, and error hierarchies with minimal cross-coupling.
 - **Thin Presentation Clients (`apps/desktop/`)** contain zero AI, memory, RAG, agent, or routing logic and interact with LEON Core strictly over HTTP/JSON.
 
@@ -34,6 +34,8 @@ flowchart LR
 | Path | Responsibility | Independence Guarantees |
 | :--- | :--- | :--- |
 | `core/config.py` | Validated `.env` settings & LAN security invariants | Fails fast on invalid config or unprotected LAN binding |
+| `core/hardware.py` | Canonical Linux `/proc/meminfo` & `nvidia-smi` RAM/VRAM snapshot probing | Shared by Core, Knowledge, Speech, Agent tools, and injected into VisionResourceGuard |
+| `core/orchestrator/` | Modular FastAPI composition (`main.py`, `lifespan.py`, `dependencies.py`, `chat_service.py`, `serializers.py`, `schemas/`, `routers/`) | 10 domain `APIRouter` modules exposing all 57 API endpoints (+ 4 built-in FastAPI docs routes = 61 total) with full backward compatibility |
 | `core/security/` | Access control middleware, body size limits, log secret redaction, `SafeLocalFileGuard`, prompt injection guard | Applied globally across Core API |
 | `core/reliability/` | Online SQLite backup, SHA-256 verification, quarantine & atomic recovery | Protects Memory & Knowledge DBs |
 | `core/conversation/` | Session lifecycle, system prompt, per-session `asyncio.Lock`, context window trimming | Works with or without Persistent Memory |

@@ -1,6 +1,6 @@
 # LEON — Master Development Roadmap (Anchored to Phase 0 Audit)
 
-**Last Updated:** 2026-12-30  
+**Last Updated:** 2027-01-01  
 **Hardware Baseline:** Fedora 45 GNOME Wayland · Intel Core i7-12700H · 16 GB RAM · NVIDIA RTX 4050 Laptop (6 GB VRAM) · Ollama + `qwen3:8b`.
 
 This roadmap aligns the 20 phases (Phases 0–19) of the Master Development Plan with the **actual audited state** of `~/LEON` so already-working subsystems are stabilized and improved rather than rewritten from scratch.
@@ -13,15 +13,15 @@ This roadmap aligns the 20 phases (Phases 0–19) of the Master Development Plan
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Complete Repository Audit | **COMPLETED** | Read-only audit + `docs/audits/*` and `docs/roadmap/DEVELOPMENT_ROADMAP.md`. |
 | **Phase 1** | Security & Data Protection | **COMPLETED** | SEC-01..SEC-05 implemented and verified (`0700`/`0600` on SQLite Memory/Knowledge + WAL/SHM, `.env` permission warning + `0600`, Desktop settings `0600` + API token auth & redaction, backup quarantine `0600`, minimal unauthenticated `/health`); `187/187` tests pass. Report: `docs/audits/PHASE_1_SECURITY_IMPLEMENTATION.md`. |
-| **Phase 2** | Git & Release Management | **COMPLETED** | Audited Git history, hardened `.gitignore`, updated `README.md`, created `docs/development/GIT_WORKFLOW.md` & `docs/releases/RELEASE_NOTES.md`, and created local commits `b3601a7` (`v1.0.0`) + `6059adb` (`model-lab/`, `HEAD -> main`, unpushed). |
-| **Phase 3** | Desktop Application Stabilization | **COMPLETED** | Resolved TD-02: added `apps/desktop/workers.py` (`QThreadPool`/`QRunnable` + `CancellationToken` + `key` superseding), abortable `LeonAPIClient`, global `busy_bar`, inline cancel controls, left-rail `Reconnect` button, safe `closeEvent` shutdown, and 11 new async/responsiveness tests (`198/198` verified passing). Report: `docs/audits/PHASE_3_DESKTOP_STABILIZATION.md`. |
-| **Phase 4** | Core Architecture Refactoring | **NEXT** | Decompose `core/orchestrator/main.py` (2 656 LOC) into `routers/`, `schemas/`, `dependencies.py`, `lifespan.py`; consolidate duplicated hardware RAM/VRAM guards and security regexes; preserve 100% API compatibility & regression tests. |
+| **Phase 2** | Git & Release Management | **COMPLETED** | Audited Git history, hardened `.gitignore`, updated `README.md`, created `docs/development/GIT_WORKFLOW.md` & `docs/releases/RELEASE_NOTES.md`, and created commits `b3601a7` (`v1.0.0`) + `6059adb` (`model-lab/`, published to `origin`). |
+| **Phase 3** | Desktop Application Stabilization | **COMPLETED** | Resolved TD-02: added `apps/desktop/workers.py` (`QThreadPool`/`QRunnable` + `CancellationToken` + `key` superseding), abortable `LeonAPIClient`, global `busy_bar`, inline cancel controls, left-rail `Reconnect` button, safe `closeEvent` shutdown, `scripts/run_desktop.py` path fix, and 12 new async/launcher tests (committed as `f8c16d4` and pushed to `origin` with `v1.0.0`). Report: `docs/audits/PHASE_3_DESKTOP_STABILIZATION.md`. |
+| **Phase 4** | Core Architecture Refactoring | **COMPLETED** | Resolved TD-01, TD-06, TD-07, TD-08: decomposed `core/orchestrator/main.py` (2 692 -> 136 LOC) into `lifespan.py`, `dependencies.py`, `chat_service.py`, `serializers.py`, `schemas/`, and 10 `routers/` preserving all 57 API endpoints (+ 4 built-in FastAPI docs routes = 61 total) & DI identity; consolidated RAM/VRAM probing in `core/hardware.py` and shared prompt-guard/secret-redaction parity (`214` verified passing offline tests). Report: `docs/audits/PHASE_4_CORE_REFACTORING.md`. |
 
 ## Stage II — Core AI Capabilities
 
 | Phase | Name | Current Status | Focus / Remaining Work |
 | :--- | :--- | :--- | :--- |
-| **Phase 5** | Model Router & AI Runtime | **INTEGRATION TESTED / HARDWARE VERIFIED (local)** | Audit and enhance retry policies, resource-aware model selection, VRAM load/unload coordination (`keep_alive: 0` before VLM), and connection pooling. |
+| **Phase 5** | Model Router & AI Runtime | **NEXT** (`INTEGRATION TESTED` / local verified) | Audit and enhance retry policies, resource-aware model selection (`core/hardware.py`), VRAM load/unload coordination (`keep_alive: 0` before VLM), and connection pooling. |
 | **Phase 6** | Streaming Conversations | **IN PROGRESS** (`stream()` in router only) | Add `POST /api/v1/chat/stream` (SSE), cancellation/disconnect handling, Desktop streaming token rendering, and streaming tests while keeping `/api/v1/chat` backward-compatible. |
 | **Phase 7** | Persistent Memory | **INTEGRATION TESTED** | Enhance existing SQLite Memory with FTS5/relevance ranking, conflicting/duplicate memory handling, explicit memory lifecycle (5 categories), and multilingual retrieval benchmarks. |
 | **Phase 8** | Knowledge System & RAG | **INTEGRATION TESTED** | Add DOCX & HTML loaders, benchmark CPU multilingual neural embeddings (`multilingual-e5-small` vs `bge-m3` vs current hashing), add hybrid lexical+semantic retrieval and retrieval quality evaluation. |

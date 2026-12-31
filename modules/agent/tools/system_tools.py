@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.hardware import read_meminfo_mb
 from modules.agent.exceptions import ForbiddenActionError, ToolExecutionError
 from modules.agent.models import AccessMode, ToolSpec
 from modules.agent.registry import ToolRegistry
@@ -39,19 +40,7 @@ class DiagnosticCommandArgs(BaseModel):
 
 
 def _read_meminfo_mb() -> dict[str, int]:
-    result: dict[str, int] = {}
-    meminfo = Path("/proc/meminfo")
-    if not meminfo.exists():
-        return result
-    try:
-        for line in meminfo.read_text(encoding="utf-8").splitlines():
-            if line.startswith(("MemTotal:", "MemAvailable:")):
-                key, value = line.split(":", 1)
-                kb = int(value.strip().split()[0])
-                result[key.lower() + "_mb"] = kb // 1024
-    except (OSError, ValueError):
-        return result
-    return result
+    return read_meminfo_mb()
 
 
 def register_system_tools(
