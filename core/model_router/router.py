@@ -1,8 +1,11 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 import logging
+from typing import Any
 
 from core.config import Settings
+from core.hardware import HardwareMemorySnapshot
 from core.model_router.config import (
+    HardwareLimitsConfig,
     ModelRouterConfig,
     ProviderConfig,
     build_default_router_config,
@@ -18,16 +21,21 @@ from core.model_router.errors import (
     ProviderDisabledError,
     ProviderNotFoundError,
     ProviderTimeoutError,
+    ResourceBudgetError,
 )
 from core.model_router.ollama_client import OllamaClient, OllamaError
 from core.model_router.provider import AIProvider
 from core.model_router.providers import OllamaProvider, OpenAICompatibleProvider
+from core.model_router.resource_manager import ResourceAwareSelector
 from core.model_router.types import (
+    ModelResourceProfile,
     ModelResponse,
     ModelStreamChunk,
     ProviderHealth,
+    ResourceAssessment,
     RouteTarget,
     RouterHealth,
+    RunningModelInfo,
 )
 
 
@@ -40,13 +48,24 @@ _RECOVERABLE_ERRORS = (
     ModelNotFoundError,
     InvalidProviderResponseError,
     ProviderDisabledError,
+    ResourceBudgetError,
     OllamaError,
 )
 
 
-def _create_provider_from_config(provider_cfg: ProviderConfig) -> AIProvider:
+def _create_provider_from_config(
+    provider_cfg: ProviderConfig,
+    *,
+    hardware: HardwareLimitsConfig,
+) -> AIProvider:
     if provider_cfg.kind == "ollama":
-        return OllamaProvider(config=provider_cfg)
+        return OllamaProvider(
+            config=provider_cfg,
+            auto_unload_on_switch=(
+                hardware.auto_unload_on_switch
+                and hardware.max_concurrent_local_models == 1
+            ),
+        )
     if provider_cfg.kind == "openai_compatible":
         return OpenAICompatibleProvider(config=provider_cfg)
 
@@ -65,8 +84,12 @@ class ModelRouter:
         settings: Settings | None = None,
         config: ModelRouterConfig | None = None,
         providers: dict[str, AIProvider] | None = None,
+        snapshot_provider: Callable[[], HardwareMemorySnapshot] | None = None,
     ):
         self._providers: dict[str, AIProvider] = {}
+        self._resource_selector = ResourceAwareSelector(
+            snapshot_provider=snapshot_provider,
+        )
 
         if ollama_client is not None:
             ollama_provider = OllamaProvider(client=ollama_client)
@@ -134,7 +157,10 @@ class ModelRouter:
                 )
             )
             for name, prov_cfg in self.config.providers.items():
-                self._providers[name] = _create_provider_from_config(prov_cfg)
+                self._providers[name] = _create_provider_from_config(
+                    prov_cfg,
+                    hardware=self.config.hardware,
+                )
 
         self._active_provider = self.config.default_provider
         self._active_model = self.config.default_model
@@ -223,6 +249,191 @@ class ModelRouter:
         self._active_model = route.model
         return route
 
+    def _active_loaded_local_model(self, provider_name: str) -> str | None:
+        prov = self._providers.get(provider_name)
+        if isinstance(prov, OllamaProvider):
+            return prov.active_loaded_model
+        return getattr(prov, "active_loaded_model", None)
+
+    def _reclaimable_vram_mb(self, provider_name: str) -> int:
+        if not self.config.hardware.auto_unload_on_switch:
+            return 0
+        loaded = self._active_loaded_local_model(provider_name)
+        if not loaded:
+            return 0
+        prov_cfg = self.config.providers.get(provider_name)
+        if prov_cfg is None:
+            return 0
+        profile = prov_cfg.model_profiles.get(loaded)
+        if profile is not None and profile.estimated_vram_mb is not None:
+            return profile.estimated_vram_mb
+        return 0
+
+    def assess_route_resources(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        snapshot: HardwareMemorySnapshot | None = None,
+    ) -> ResourceAssessment:
+        route = self._parse_route(provider=provider, model=model)
+        return self._resource_selector.assess_route(
+            route,
+            config=self.config,
+            active_loaded_model=self._active_loaded_local_model(route.provider),
+            reclaimable_vram_mb=self._reclaimable_vram_mb(route.provider),
+            snapshot=snapshot,
+        )
+
+    def select_resource_aware_route(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        allow_downgrade: bool = True,
+        snapshot: HardwareMemorySnapshot | None = None,
+    ) -> ResourceAssessment:
+        primary = self._parse_route(provider=provider, model=model)
+        return self._resource_selector.select_route(
+            primary,
+            config=self.config,
+            active_loaded_model=self._active_loaded_local_model(primary.provider),
+            reclaimable_vram_mb=self._reclaimable_vram_mb(primary.provider),
+            allow_downgrade=allow_downgrade,
+            snapshot=snapshot,
+        )
+
+    async def unload_local_models(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> list[str]:
+        """Unload local GPU-resident models (`keep_alive: 0`) to release VRAM."""
+        unloaded: list[str] = []
+        targets = (
+            [provider.strip()]
+            if provider
+            else [name for name, prov in self._providers.items() if prov.is_local]
+        )
+
+        for name in targets:
+            prov = self._providers.get(name)
+            if prov is None or not prov.is_local:
+                continue
+            if model and hasattr(prov, "unload_model"):
+                ok = await prov.unload_model(model)
+                if ok:
+                    unloaded.append(f"{name}/{model}")
+            elif hasattr(prov, "unload_all_models"):
+                for released in await prov.unload_all_models():
+                    unloaded.append(f"{name}/{released}")
+            elif hasattr(prov, "unload_model"):
+                active = getattr(prov, "active_loaded_model", None) or prov.default_model
+                if await prov.unload_model(active):
+                    unloaded.append(f"{name}/{active}")
+
+        return unloaded
+
+    async def prepare_for_external_gpu_workload(
+        self,
+        *,
+        reason: str = "external_gpu",
+        exclude_model: str | None = None,
+    ) -> list[str]:
+        """Release local LLM VRAM before a competing GPU workload (e.g. VLM)."""
+        if self.config.hardware.max_concurrent_local_models > 1:
+            return []
+
+        unloaded: list[str] = []
+        for name, prov in self._providers.items():
+            if not prov.is_local:
+                continue
+            loaded = getattr(prov, "active_loaded_model", None)
+            if loaded and exclude_model and loaded == exclude_model:
+                continue
+            if hasattr(prov, "unload_all_models"):
+                if loaded is not None or hasattr(prov, "list_running_models"):
+                    running = (
+                        await prov.list_running_models()
+                        if hasattr(prov, "list_running_models")
+                        else []
+                    )
+                    need_unload = (
+                        loaded is not None
+                        or any(r.name != exclude_model for r in running)
+                    )
+                    if need_unload:
+                        logger.info(
+                            "Releasing local VRAM on provider '%s' for %s",
+                            name,
+                            reason,
+                        )
+                        for released in await prov.unload_all_models():
+                            unloaded.append(f"{name}/{released}")
+        return unloaded
+
+    async def get_runtime_status(self) -> dict[str, Any]:
+        """Return live hardware RAM/VRAM snapshot, active route, and loaded GPU models."""
+        snap = self._resource_selector.snapshot()
+        active = self.get_active_route()
+        running_by_provider: dict[str, list[dict[str, Any]]] = {}
+
+        for name, prov in self._providers.items():
+            if not prov.is_local or not hasattr(prov, "list_running_models"):
+                continue
+            models_running: list[RunningModelInfo] = await prov.list_running_models()
+            running_by_provider[name] = [
+                {
+                    "name": item.name,
+                    "size_bytes": item.size_bytes,
+                    "size_vram_bytes": item.size_vram_bytes,
+                    "size_vram_mb": item.size_vram_mb,
+                    "expires_at": item.expires_at,
+                }
+                for item in models_running
+            ]
+
+        hw = self.config.hardware
+        profiles_out: dict[str, dict[str, dict[str, Any]]] = {}
+        for pname, pcfg in self.config.providers.items():
+            if pcfg.model_profiles:
+                profiles_out[pname] = {
+                    mname: {
+                        "estimated_vram_mb": prof.estimated_vram_mb,
+                        "estimated_ram_mb": prof.estimated_ram_mb,
+                        "quantization": prof.quantization,
+                        "context_length": prof.context_length,
+                        "tier": prof.tier,
+                    }
+                    for mname, prof in pcfg.model_profiles.items()
+                }
+
+        active_assessment = self.assess_route_resources(snapshot=snap)
+        return {
+            "active_provider": active.provider,
+            "active_model": active.model,
+            "hardware": {
+                "available_ram_mb": snap.available_ram_mb,
+                "total_ram_mb": snap.total_ram_mb,
+                "free_vram_mb": snap.free_vram_mb,
+                "gpu_vram_gb": hw.gpu_vram_gb,
+                "system_ram_gb": hw.system_ram_gb,
+                "max_concurrent_local_models": hw.max_concurrent_local_models,
+                "max_concurrent_local_requests": hw.max_concurrent_local_requests,
+                "auto_unload_on_switch": hw.auto_unload_on_switch,
+                "enforce_resource_limits": hw.enforce_resource_limits,
+            },
+            "active_route_assessment": {
+                "fits_budget": active_assessment.fits_budget,
+                "required_ram_mb": active_assessment.required_ram_mb,
+                "required_vram_mb": active_assessment.required_vram_mb,
+                "reason": active_assessment.reason,
+            },
+            "running_local_models": running_by_provider,
+            "model_profiles": profiles_out,
+        }
+
     def _build_candidate_routes(
         self,
         primary: RouteTarget,
@@ -242,6 +453,44 @@ class ModelRouter:
             candidates.append(fallback)
 
         return candidates
+
+    def _resolve_execution_route(
+        self,
+        primary: RouteTarget,
+        *,
+        allow_fallback: bool,
+        resource_aware: bool | None,
+    ) -> tuple[RouteTarget, RouteTarget | None]:
+        should_check = (
+            resource_aware
+            if resource_aware is not None
+            else self.config.hardware.enforce_resource_limits
+        )
+        if not should_check:
+            return primary, None
+
+        assessment = self._resource_selector.select_route(
+            primary,
+            config=self.config,
+            active_loaded_model=self._active_loaded_local_model(primary.provider),
+            reclaimable_vram_mb=self._reclaimable_vram_mb(primary.provider),
+            allow_downgrade=allow_fallback,
+        )
+        if not assessment.fits_budget:
+            raise ResourceBudgetError(
+                f"Model route '{primary.provider}/{primary.model}' exceeds "
+                f"hardware budget: {assessment.reason}"
+            )
+        if assessment.downgraded_from is not None:
+            logger.warning(
+                "Resource-aware routing switched %s/%s -> %s/%s (%s)",
+                primary.provider,
+                primary.model,
+                assessment.route.provider,
+                assessment.route.model,
+                assessment.reason,
+            )
+        return assessment.route, assessment.downgraded_from
 
     @staticmethod
     def _apply_language_instruction(
@@ -273,10 +522,16 @@ class ModelRouter:
         timeout: float | None = None,
         allow_fallback: bool = True,
         language_instruction: str | None = None,
+        resource_aware: bool | None = None,
     ) -> ModelResponse:
         primary = self._parse_route(provider=provider, model=model)
-        candidates = self._build_candidate_routes(
+        effective_primary, downgraded_from = self._resolve_execution_route(
             primary,
+            allow_fallback=allow_fallback,
+            resource_aware=resource_aware,
+        )
+        candidates = self._build_candidate_routes(
+            effective_primary,
             allow_fallback=allow_fallback,
         )
         prepared_messages = self._apply_language_instruction(
@@ -288,7 +543,7 @@ class ModelRouter:
         last_error: ModelRouterError | None = None
 
         for index, route in enumerate(candidates):
-            is_fallback = index > 0
+            is_fallback = index > 0 or downgraded_from is not None
             try:
                 target_provider = self.get_provider(route.provider)
                 response = await target_provider.generate(
@@ -345,10 +600,16 @@ class ModelRouter:
         timeout: float | None = None,
         allow_fallback: bool = True,
         language_instruction: str | None = None,
+        resource_aware: bool | None = None,
     ) -> AsyncIterator[ModelStreamChunk]:
         primary = self._parse_route(provider=provider, model=model)
-        candidates = self._build_candidate_routes(
+        effective_primary, downgraded_from = self._resolve_execution_route(
             primary,
+            allow_fallback=allow_fallback,
+            resource_aware=resource_aware,
+        )
+        candidates = self._build_candidate_routes(
+            effective_primary,
             allow_fallback=allow_fallback,
         )
         prepared_messages = self._apply_language_instruction(
@@ -360,7 +621,7 @@ class ModelRouter:
         last_error: ModelRouterError | None = None
 
         for index, route in enumerate(candidates):
-            is_fallback = index > 0
+            is_fallback = index > 0 or downgraded_from is not None
             emitted_any = False
             try:
                 target_provider = self.get_provider(route.provider)
@@ -485,8 +746,10 @@ class ModelRouter:
 __all__ = [
     "AIProvider",
     "FallbackExhaustedError",
+    "HardwareLimitsConfig",
     "InvalidProviderResponseError",
     "ModelNotFoundError",
+    "ModelResourceProfile",
     "ModelResponse",
     "ModelRouter",
     "ModelRouterConfig",
@@ -503,6 +766,10 @@ __all__ = [
     "ProviderHealth",
     "ProviderNotFoundError",
     "ProviderTimeoutError",
+    "ResourceAssessment",
+    "ResourceAwareSelector",
+    "ResourceBudgetError",
     "RouteTarget",
     "RouterHealth",
+    "RunningModelInfo",
 ]

@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+import logging
 import time
 
 from core.model_router.config import ProviderConfig
@@ -9,14 +10,19 @@ from core.model_router.types import (
     ModelResponse,
     ModelStreamChunk,
     ModelUsage,
+    RunningModelInfo,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class OllamaProvider:
     """Local Ollama provider implementing the unified AIProvider contract.
 
     Respects 6 GB VRAM hardware constraints by serializing concurrent local
-    GPU requests via a semaphore (default max_concurrent_requests=1).
+    GPU requests via a semaphore (default max_concurrent_requests=1) and
+    optionally unloading previously loaded models (`keep_alive: 0`) on switch.
     """
 
     def __init__(
@@ -26,15 +32,29 @@ class OllamaProvider:
         config: ProviderConfig | None = None,
         name: str = "ollama",
         max_concurrent_requests: int | None = None,
+        auto_unload_on_switch: bool = True,
     ) -> None:
         self._name = config.name if config is not None else name
         self._config = config
-        self._client = client or OllamaClient(
-            base_url=config.base_url if config is not None else None,
-            model=config.default_model if config is not None else None,
-            timeout=config.timeout if config is not None else None,
-            keep_alive=config.keep_alive if config is not None else None,
-        )
+        if client is not None:
+            self._client = client
+        elif config is not None:
+            self._client = OllamaClient(
+                base_url=config.base_url,
+                model=config.default_model,
+                timeout=config.timeout,
+                connect_timeout=config.connect_timeout,
+                write_timeout=config.write_timeout,
+                pool_timeout=config.pool_timeout,
+                max_connections=config.max_connections,
+                max_keepalive_connections=config.max_keepalive_connections,
+                keepalive_expiry=config.keepalive_expiry,
+                retry_policy=config.build_retry_policy(),
+                keep_alive=config.keep_alive,
+            )
+        else:
+            self._client = OllamaClient()
+
         concurrency = (
             max_concurrent_requests
             if max_concurrent_requests is not None
@@ -45,6 +65,7 @@ class OllamaProvider:
 
         self._gpu_semaphore = asyncio.Semaphore(concurrency)
         self._active_loaded_model: str | None = None
+        self._auto_unload_on_switch = bool(auto_unload_on_switch)
 
     @property
     def name(self) -> str:
@@ -66,6 +87,65 @@ class OllamaProvider:
     def active_loaded_model(self) -> str | None:
         return self._active_loaded_model
 
+    async def _maybe_unload_before_switch(self, target_model: str) -> None:
+        """Unload previous GPU-resident model before loading a different local model."""
+        if (
+            self._auto_unload_on_switch
+            and self._active_loaded_model is not None
+            and self._active_loaded_model != target_model
+            and hasattr(self._client, "unload_model")
+        ):
+            previous = self._active_loaded_model
+            logger.info(
+                "Switching local model %s -> %s; releasing previous VRAM first",
+                previous,
+                target_model,
+            )
+            await self._client.unload_model(previous)
+            self._active_loaded_model = None
+
+    async def unload_model(self, model: str | None = None) -> bool:
+        """Explicitly unload a local model from Ollama GPU VRAM (`keep_alive: 0`)."""
+        target = (model or self._active_loaded_model or self.default_model).strip()
+        if not target or not hasattr(self._client, "unload_model"):
+            return False
+
+        async with self._gpu_semaphore:
+            unloaded = await self._client.unload_model(target)
+            if self._active_loaded_model == target:
+                self._active_loaded_model = None
+            return unloaded
+
+    async def list_running_models(self) -> list[RunningModelInfo]:
+        if not hasattr(self._client, "list_running_models"):
+            return []
+        return await self._client.list_running_models()
+
+    async def unload_all_models(self) -> list[str]:
+        """Unload tracked and `/api/ps`-reported local models to free GPU VRAM."""
+        if not hasattr(self._client, "unload_model"):
+            return []
+
+        unloaded: list[str] = []
+        async with self._gpu_semaphore:
+            candidates: list[str] = []
+            if hasattr(self._client, "list_running_models"):
+                for running in await self._client.list_running_models():
+                    if running.name not in candidates:
+                        candidates.append(running.name)
+            if (
+                self._active_loaded_model is not None
+                and self._active_loaded_model not in candidates
+            ):
+                candidates.append(self._active_loaded_model)
+
+            for model_name in candidates:
+                if await self._client.unload_model(model_name):
+                    unloaded.append(model_name)
+
+            self._active_loaded_model = None
+        return unloaded
+
     async def generate(
         self,
         messages: list[dict[str, str]],
@@ -77,6 +157,7 @@ class OllamaProvider:
         started = time.perf_counter()
 
         async with self._gpu_semaphore:
+            await self._maybe_unload_before_switch(target_model)
             data = await self._client.chat_raw(
                 messages,
                 model=target_model,
@@ -130,6 +211,7 @@ class OllamaProvider:
         received_text = False
 
         async with self._gpu_semaphore:
+            await self._maybe_unload_before_switch(target_model)
             async for chunk in self._client.chat_stream(
                 messages,
                 model=target_model,

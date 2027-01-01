@@ -1,6 +1,6 @@
 """System liveness, health diagnostics, and model routing endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core.config import Settings
 from core.model_router import (
@@ -15,7 +15,7 @@ from core.orchestrator.dependencies import (
     is_privileged_status_caller,
 )
 from core.orchestrator.lifespan import APP_VERSION
-from core.orchestrator.schemas import ActiveModelRequest
+from core.orchestrator.schemas import ActiveModelRequest, ModelUnloadRequest
 from modules.memory import MemoryService
 
 
@@ -137,4 +137,27 @@ async def set_active_model(
         "active_provider": route.provider,
         "active_model": route.model,
         "status": "updated",
+    }
+
+
+@router.get("/api/v1/models/runtime")
+async def get_models_runtime(
+    model_router: ModelRouter = Depends(get_model_router),
+):
+    return await model_router.get_runtime_status()
+
+
+@router.post("/api/v1/models/unload")
+async def unload_local_models(
+    payload: ModelUnloadRequest | None = Body(default=None),
+    model_router: ModelRouter = Depends(get_model_router),
+):
+    unloaded = await model_router.unload_local_models(
+        provider=payload.provider if payload else None,
+        model=payload.model if payload else None,
+    )
+    return {
+        "unloaded": unloaded,
+        "count": len(unloaded),
+        "status": "ok",
     }

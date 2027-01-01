@@ -115,6 +115,7 @@ async def vision_status(
 @router.post("/api/v1/vision/analyze")
 async def vision_analyze(
     payload: VisionAnalyzeRequest,
+    model_router: ModelRouter = Depends(get_model_router),
     language_service: LanguageService = Depends(get_language_service),
     vision_service: VisionService = Depends(get_vision_service),
 ):
@@ -125,6 +126,12 @@ async def vision_analyze(
         )
     except UnsupportedLanguageError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+    if hasattr(model_router, "prepare_for_external_gpu_workload"):
+        await model_router.prepare_for_external_gpu_workload(
+            reason="vision_analyze",
+            exclude_model=payload.model,
+        )
 
     result = await _run_vision_analysis(
         payload,
@@ -167,6 +174,12 @@ async def vision_chat(
                 status_code=503,
                 detail="Persistent memory storage is unavailable",
             ) from error
+
+    if hasattr(model_router, "prepare_for_external_gpu_workload"):
+        await model_router.prepare_for_external_gpu_workload(
+            reason="vision_chat",
+            exclude_model=payload.model,
+        )
 
     vision_result = await _run_vision_analysis(
         payload,

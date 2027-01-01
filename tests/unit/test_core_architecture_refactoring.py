@@ -23,6 +23,8 @@ EXPECTED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/health"),
         ("GET", "/api/v1/models"),
         ("PUT", "/api/v1/models/active"),
+        ("GET", "/api/v1/models/runtime"),
+        ("POST", "/api/v1/models/unload"),
         ("GET", "/api/v1/languages"),
         ("GET", "/api/v1/preferences/language"),
         ("PUT", "/api/v1/preferences/language"),
@@ -92,7 +94,7 @@ def _extract_routes(application) -> set[tuple[str, str]]:
 
 
 def test_orchestrator_preserves_exact_57_route_contract_and_modular_assembly() -> None:
-    """Phase 4 regression: modular APIRouters expose all 57 v1.0.0 endpoints identically."""
+    """Regression: modular APIRouters expose all 57 v1.0.0 endpoints + 2 Phase 5 runtime endpoints (59 API + 4 docs = 63 total)."""
     assert len(ALL_ROUTERS) == 10
     assert _extract_routes(orch_main.app) == EXPECTED_ROUTES
 
@@ -100,7 +102,7 @@ def test_orchestrator_preserves_exact_57_route_contract_and_modular_assembly() -
     assert fresh_app is not orch_main.app
     assert _extract_routes(fresh_app) == EXPECTED_ROUTES
 
-    # Built-in FastAPI docs routes (4) + 57 API operations = 61 total logical routes
+    # Built-in FastAPI docs routes (4) + 59 API operations = 63 total logical routes
     builtin_paths = {
         getattr(route, "path", None)
         for route in fresh_app.routes

@@ -139,3 +139,8 @@ class ActiveModelRequest(BaseModel):
         if not cleaned:
             raise ValueError("Model cannot be empty")
         return cleaned
+
+
+class ModelUnloadRequest(BaseModel):
+    model: str | None = Field(default=None, min_length=1, max_length=128)
+    provider: str | None = Field(default=None, min_length=1, max_length=64)

@@ -15,6 +15,7 @@ from core.model_router.errors import (
     ProviderDisabledError,
     ProviderNotFoundError,
     ProviderTimeoutError,
+    ResourceBudgetError,
 )
 from core.model_router.provider import AIProvider
 from core.model_router.providers import (
@@ -22,15 +23,25 @@ from core.model_router.providers import (
     OllamaProvider,
     OpenAICompatibleProvider,
 )
+from core.model_router.resource_manager import ResourceAwareSelector
+from core.model_router.retry import (
+    RetryPolicy,
+    build_httpx_timeout,
+    execute_with_retry,
+    is_retryable_error,
+)
 from core.model_router.router import ModelRouter
 from core.model_router.types import (
     ModelRequest,
+    ModelResourceProfile,
     ModelResponse,
     ModelStreamChunk,
     ModelUsage,
     ProviderHealth,
+    ResourceAssessment,
     RouteTarget,
     RouterHealth,
+    RunningModelInfo,
 )
 
 
@@ -42,6 +53,7 @@ __all__ = [
     "InvalidProviderResponseError",
     "ModelNotFoundError",
     "ModelRequest",
+    "ModelResourceProfile",
     "ModelResponse",
     "ModelRouter",
     "ModelRouterConfig",
@@ -57,8 +69,16 @@ __all__ = [
     "ProviderHealth",
     "ProviderNotFoundError",
     "ProviderTimeoutError",
+    "ResourceAssessment",
+    "ResourceAwareSelector",
+    "ResourceBudgetError",
+    "RetryPolicy",
     "RouteTarget",
     "RouterHealth",
+    "RunningModelInfo",
+    "build_httpx_timeout",
+    "execute_with_retry",
+    "is_retryable_error",
     "load_router_config",
     "resolve_api_key",
 ]

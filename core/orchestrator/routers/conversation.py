@@ -13,6 +13,7 @@ from core.model_router import (
     ProviderDisabledError,
     ProviderNotFoundError,
     ProviderTimeoutError,
+    ResourceBudgetError,
 )
 from core.orchestrator.chat_service import execute_conversation_turn
 from core.orchestrator.dependencies import (
@@ -329,6 +330,15 @@ async def chat(
         logger.error("Model request timed out: %s", error)
         raise HTTPException(
             status_code=504,
+            detail=str(error),
+        ) from error
+
+    except ResourceBudgetError as error:
+        if created_new_session:
+            conversation_manager.delete_session(session_id)
+        logger.warning("Insufficient hardware resources for model route: %s", error)
+        raise HTTPException(
+            status_code=503,
             detail=str(error),
         ) from error
 

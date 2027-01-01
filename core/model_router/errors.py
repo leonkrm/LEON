@@ -31,14 +31,20 @@ class ProviderAPIError(ModelRouterError):
         *,
         provider: str,
         status_code: int | None = None,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.provider = provider
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class InvalidProviderResponseError(ModelRouterError):
     """Raised when a provider returns malformed, non-text, or empty output."""
+
+
+class ResourceBudgetError(ModelRouterError):
+    """Raised when a model cannot safely fit in available RAM or GPU VRAM."""
 
 
 class FallbackExhaustedError(ModelRouterError):

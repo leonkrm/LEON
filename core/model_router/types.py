@@ -47,6 +47,49 @@ class RouteTarget:
 
 
 @dataclass(frozen=True)
+class RunningModelInfo:
+    """Represents a local model currently resident in runtime memory / GPU VRAM."""
+
+    name: str
+    size_bytes: int | None = None
+    size_vram_bytes: int | None = None
+    digest: str | None = None
+    expires_at: str | None = None
+
+    @property
+    def size_vram_mb(self) -> int | None:
+        if self.size_vram_bytes is None:
+            return None
+        return self.size_vram_bytes // (1024 * 1024)
+
+
+@dataclass(frozen=True)
+class ModelResourceProfile:
+    """Declarative resource footprint metadata for resource-aware routing."""
+
+    model: str
+    estimated_vram_mb: int | None = None
+    estimated_ram_mb: int | None = None
+    quantization: str | None = None
+    context_length: int | None = None
+    tier: str = "standard"
+
+
+@dataclass(frozen=True)
+class ResourceAssessment:
+    """Evaluation result of whether a candidate route fits live RAM/VRAM budgets."""
+
+    fits_budget: bool
+    route: RouteTarget
+    available_ram_mb: int | None
+    free_vram_mb: int | None
+    required_ram_mb: int | None
+    required_vram_mb: int | None
+    reason: str
+    downgraded_from: RouteTarget | None = None
+
+
+@dataclass(frozen=True)
 class ProviderHealth:
     provider: str
     available: bool

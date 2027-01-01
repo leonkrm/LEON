@@ -17,6 +17,8 @@ Interactive OpenAPI docs when running: `http://127.0.0.1:8000/docs`
 | `GET` | `/health` | Core status, active provider/model readiness, memory DB status |
 | `GET` | `/api/v1/models` | Active route and configured providers/models |
 | `PUT` | `/api/v1/models/active` | Switch active model/provider (`{"model": "...", "provider": null}`) |
+| `GET` | `/api/v1/models/runtime` | Live RAM/VRAM snapshot, active route resource assessment, running Ollama models (`/api/ps`), and model profiles |
+| `POST` | `/api/v1/models/unload` | Unload local GPU-resident model(s) immediately (`keep_alive: 0`) to reclaim VRAM |
 
 ## 2. Conversation & Languages
 
